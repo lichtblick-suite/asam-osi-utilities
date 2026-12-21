@@ -83,8 +83,16 @@ auto MCAPTraceFileReader::ProcessMessageView(const mcap::MessageView& msg_view) 
     const auto& channel = msg_view.channel;
     const auto& schema = msg_view.schema;
 
-    if (!channel || !schema) {
-        throw std::runtime_error("ERROR: MCAP message has null channel or schema pointer.");
+    if (!channel) {
+        throw std::runtime_error("ERROR: MCAP message has null channel pointer.");
+    }
+
+    if (channel->messageEncoding != "protobuf") {
+        return HandleIncompatibleMessage(channel->topic, "Incompatible message encoding: " + channel->messageEncoding);
+    }
+
+    if (!schema) {
+        return HandleIncompatibleMessage(channel->topic, "Channel has no schema");
     }
 
     // Check for incompatible messages (non-OSI protobuf encoding/schema)
@@ -224,8 +232,11 @@ auto MCAPTraceFileReader::GetMessageTypeForTopic(const std::string& topic) const
     const auto channels = mcap_reader_.channels();
     for (const auto& [id, channel_ptr] : channels) {
         if (channel_ptr && channel_ptr->topic == topic) {
+            if (channel_ptr->messageEncoding != "protobuf") {
+                return std::nullopt;
+            }
             const auto schema_ptr = mcap_reader_.schema(channel_ptr->schemaId);
-            if (!schema_ptr) {
+            if (!schema_ptr || schema_ptr->encoding != "protobuf") {
                 return std::nullopt;
             }
 

@@ -182,6 +182,198 @@ class TestMCAPChannel:
         names = [f.name for f in fds.file]
         assert any("groundtruth" in n.lower() for n in names)
 
+    def test_add_custom_channel_and_write_roundtrip(self, tmp_dir: Path):
+        """Test registering and writing to a custom channel via MCAPChannel."""
+        from mcap.reader import make_reader
+
+        path = tmp_dir / "custom.mcap"
+        schema_bytes = b'{"type": "object"}'
+        custom_meta = {
+            "net.asam.osi.trace.additional-data-channel.role": "other",
+            "net.asam.osi.trace.additional-data-channel.mime-type": "application/json",
+        }
+        with open(path, "wb") as f:
+            writer = McapRawWriter(f)
+            writer.start(library="test")
+            channel = MCAPChannel(writer)
+            channel_id = channel.add_custom_channel(
+                "vehicle/status",
+                "json",
+                schema_name="vehicle.Status",
+                schema_encoding="jsonschema",
+                schema_data=schema_bytes,
+                metadata=custom_meta,
+            )
+            assert isinstance(channel_id, int)
+            assert channel_id > 0
+            assert channel.write_custom_message("vehicle/status", b'{"speed": 50}', log_time=5_000_000_000)
+            assert channel.write_custom_message(
+                "vehicle/status",
+                b'{"speed": 60}',
+                log_time=6_000_000_000,
+                publish_time=0,
+                sequence=42,
+            )
+            writer.finish()
+
+        with open(path, "rb") as f:
+            reader = make_reader(f)
+            messages = list(reader.iter_messages())
+
+        assert len(messages) == 2
+        schema0, ch0, msg0 = messages[0]
+        assert schema0 is not None
+        assert schema0.name == "vehicle.Status"
+        assert schema0.encoding == "jsonschema"
+        assert schema0.data == schema_bytes
+        assert ch0.topic == "vehicle/status"
+        assert ch0.message_encoding == "json"
+        assert ch0.metadata == custom_meta
+        assert "net.asam.osi.trace.channel.osi_version" not in ch0.metadata
+        assert msg0.data == b'{"speed": 50}'
+        assert msg0.log_time == 5_000_000_000
+        assert msg0.publish_time == 5_000_000_000
+        assert msg0.sequence == 0
+
+        _, _, msg1 = messages[1]
+        assert msg1.data == b'{"speed": 60}'
+        assert msg1.log_time == 6_000_000_000
+        assert msg1.publish_time == 0
+        assert msg1.sequence == 42
+
+    def test_add_custom_channel_schemaless_and_deduplication(self, tmp_dir: Path):
+        """Schema-less channels use schema_id=0 and identical custom schemas are deduplicated."""
+        from mcap.reader import make_reader
+
+        path = tmp_dir / "custom_schemas.mcap"
+        with open(path, "wb") as f:
+            writer = McapRawWriter(f)
+            writer.start(library="test")
+            channel = MCAPChannel(writer)
+            channel.add_custom_channel("opaque/blob", "application/octet-stream")
+            channel.add_custom_channel("lidar/front", "ros1", "sensor_msgs/PointCloud2", "ros1msg", b"Header h")
+            channel.add_custom_channel("lidar/rear", "ros1", "sensor_msgs/PointCloud2", "ros1msg", b"Header h")
+            assert channel.write_custom_message("opaque/blob", b"", log_time=0)
+            assert channel.write_custom_message("lidar/front", b"f", log_time=1)
+            assert channel.write_custom_message("lidar/rear", b"r", log_time=2)
+            writer.finish()
+
+        with open(path, "rb") as f:
+            summary = make_reader(f).get_summary()
+
+        assert summary is not None
+        assert len(summary.schemas) == 1
+        by_topic = {ch.topic: ch for ch in summary.channels.values()}
+        assert by_topic["opaque/blob"].schema_id == 0
+        assert by_topic["lidar/front"].schema_id == by_topic["lidar/rear"].schema_id
+
+    def test_add_custom_channel_validation_and_duplicates(self, tmp_dir: Path):
+        path = tmp_dir / "custom_dup.mcap"
+        with open(path, "wb") as f:
+            writer = McapRawWriter(f)
+            writer.start(library="test")
+            channel = MCAPChannel(writer)
+            with pytest.raises(ValueError, match="Topic"):
+                channel.add_custom_channel("", "json")
+            with pytest.raises(ValueError, match="encoding"):
+                channel.add_custom_channel("topic", "")
+            with pytest.raises(ValueError, match="schema_name"):
+                channel.add_custom_channel("topic", "json", schema_encoding="jsonschema")
+            with pytest.raises(ValueError, match="schema_encoding"):
+                channel.add_custom_channel("topic", "json", schema_name="MySchema", schema_data=b"{}")
+            with pytest.raises(TypeError, match="bytes-like"):
+                channel.add_custom_channel(
+                    "topic", "json", schema_name="S", schema_encoding="jsonschema", schema_data=None
+                )  # type: ignore[arg-type]
+            with pytest.raises(TypeError, match="bytes-like"):
+                channel.add_custom_channel(
+                    "topic", "json", schema_name="S", schema_encoding="jsonschema", schema_data="{}"
+                )  # type: ignore[arg-type]
+            with pytest.raises(TypeError, match="strings"):
+                channel.add_custom_channel("topic", "json", metadata={"k": 123})  # type: ignore[dict-item]
+
+            # bytearray and writable memoryview schema_data normalize to bytes and deduplicate
+            channel.add_custom_channel("ba1", "json", "S", "jsonschema", bytearray(b'{"a":1}'))  # type: ignore[arg-type]
+            channel.add_custom_channel("ba2", "json", "S", "jsonschema", memoryview(bytearray(b'{"a":1}')))  # type: ignore[arg-type]
+            assert len(channel._custom_schema_cache) == 1
+
+            channel.add_custom_channel("custom_topic", "json")
+            with pytest.raises(RuntimeError, match="already registered"):
+                channel.add_custom_channel("custom_topic", "json")
+            with pytest.raises(RuntimeError, match="already registered"):
+                channel.add_channel("custom_topic", GroundTruth)
+
+            channel.add_channel("osi_topic", GroundTruth)
+            with pytest.raises(RuntimeError, match="already registered"):
+                channel.add_custom_channel("osi_topic", "json")
+            writer.finish()
+
+    def test_write_custom_message_error_and_cross_channel_guards(self, tmp_dir: Path):
+        from mcap.reader import make_reader
+
+        path = tmp_dir / "custom_guards.mcap"
+        with open(path, "wb") as f:
+            writer = McapRawWriter(f)
+            writer.start(library="test")
+            channel = MCAPChannel(writer)
+            channel.add_channel("osi/gt", GroundTruth)
+            channel.add_custom_channel("custom/json", "json")
+
+            assert channel.write_custom_message("custom/json", b'{"n":1}', log_time=1)
+            assert not channel.write_custom_message("", b"{}", log_time=1)
+            assert not channel.write_custom_message("nope", b"{}", log_time=1)
+            assert not channel.write_custom_message("osi/gt", b"{}", log_time=1)
+            assert not channel.write_custom_message("custom/json", b"{}", log_time=-1)
+            assert not channel.write_custom_message("custom/json", b"{}", log_time=1, publish_time=-1)
+            assert not channel.write_custom_message("custom/json", b"{}", log_time=1, sequence=-1)
+            assert not channel.write_custom_message("custom/json", b"{}", log_time=1, sequence=2**32)
+            assert not channel.write_custom_message("custom/json", b"{}", log_time=2**64)
+            assert not channel.write_custom_message("custom/json", b"{}", log_time=1, publish_time=2**64)
+            assert not channel.write_custom_message("custom/json", None, log_time=1)  # type: ignore[arg-type]
+            assert not channel.write_custom_message("custom/json", b"{}", log_time=1, sequence=True)  # type: ignore[arg-type]
+            assert not channel.write_message(_make_ground_truth(1), "custom/json")
+            assert channel.write_custom_message("custom/json", bytearray(b'{"n":2}'), log_time=2)  # type: ignore[arg-type]
+            writer.finish()
+
+        with open(path, "rb") as f:
+            reader = make_reader(f)
+            summary = reader.get_summary()
+            msgs = [(m.log_time, m.data) for _, _, m in reader.iter_messages()]
+
+        assert summary is not None
+        assert summary.statistics is not None
+        assert summary.statistics.message_count == 2
+        assert msgs == [(1, b'{"n":1}'), (2, b'{"n":2}')]
+
+    def test_mixed_osi_and_custom_channels(self, tmp_dir: Path):
+        """Test mixing OSI and custom channels in MCAPChannel preserves OSI version range."""
+        from mcap.reader import make_reader
+
+        path = tmp_dir / "mixed.mcap"
+        with open(path, "wb") as f:
+            writer = McapRawWriter(f)
+            writer.start(library="test")
+            channel = MCAPChannel(writer)
+            channel.add_channel("osi/gt", GroundTruth, {"net.asam.osi.trace.channel.osi_version": "3.5.0"})
+            channel.add_custom_channel("custom/data", "json", "vehicle.Status", "jsonschema", b'{"type":"object"}')
+
+            meta = MCAPChannel.prepare_required_file_metadata()
+            channel.fill_osi_version_range(meta)
+            assert meta["min_osi_version"] == "3.5.0"
+            assert meta["max_osi_version"] == "3.5.0"
+
+            assert channel.write_message(_make_ground_truth(1), "osi/gt")
+            assert channel.write_custom_message("custom/data", b'{"ok":true}', log_time=1_000_000_000)
+            writer.finish()
+
+        with open(path, "rb") as f:
+            summary = make_reader(f).get_summary()
+
+        assert summary is not None
+        assert summary.statistics is not None
+        assert summary.statistics.message_count == 2
+        assert len(summary.channels) == 2
+
 
 # ===========================================================================
 # Reader error-path tests

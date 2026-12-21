@@ -9,8 +9,10 @@
 #include <google/protobuf/message.h>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <mcap/mcap.hpp>
+#include <memory>
 #include <optional>
 
 #include "osi-utilities/tracefile/Writer.h"
@@ -139,7 +141,50 @@ class MCAPTraceFileWriter final : public osi3::TraceFileWriter {
      * like adding non-OSI message which requires direct access to
      * underlying the MCAP writer.
      */
-    mcap::McapWriter* GetMcapWriter() { return &mcap_writer_; }
+    mcap::McapWriter* GetMcapWriter() { return mcap_writer_.get(); }
+
+    /**
+     * @brief Adds a custom (non-OSI) channel to the MCAP file
+     *
+     * Registers a channel with an arbitrary message encoding, optional schema, and
+     * caller-provided metadata (for example ROS messages, JSON telemetry, or OSI
+     * additional data channels) alongside OSI channels in the same MCAP file.
+     *
+     * When @p schema_name, @p schema_encoding, and @p schema_data are all empty, the
+     * channel is registered without a schema (MCAP ``schema_id == 0``). Schemas with
+     * identical ``(schema_name, schema_encoding, schema_data)`` are deduplicated.
+     *
+     * @param topic Unique name of the channel/topic (must not be empty)
+     * @param message_encoding Message encoding (e.g. "json", "ros1", "protobuf", must not be empty)
+     * @param schema_name Optional name for the schema (e.g. "sensor_msgs/PointCloud2")
+     * @param schema_encoding Optional schema encoding (e.g. "ros1msg", "jsonschema")
+     * @param schema_data Optional serialized schema definition
+     * @param channel_metadata Optional metadata passed verbatim to the MCAP channel
+     * @return Channel ID for the newly created channel
+     * @throws std::invalid_argument if topic or message_encoding is empty, if schema_name is empty while schema_encoding or schema_data is provided, or if schema_encoding is empty
+     * while schema_data is non-empty
+     * @throws std::runtime_error if writer is not open or topic already exists
+     */
+    uint16_t AddCustomChannel(const std::string& topic, const std::string& message_encoding, const std::string& schema_name = "", const std::string& schema_encoding = "",
+                              const std::string& schema_data = "", const std::unordered_map<std::string, std::string>& channel_metadata = {});
+
+    /**
+     * @brief Writes raw bytes to a registered custom (non-OSI) channel
+     *
+     * Does not auto-create ``net.asam.osi.trace`` file metadata on its own; per the OSI
+     * trace specification that record applies only when OSI channels are present (or when
+     * explicitly supplied via AddFileMetadata()).
+     *
+     * @param topic The custom channel topic (must have been registered via AddCustomChannel())
+     * @param data Pointer to the serialized message bytes (may be nullptr only if data_size == 0)
+     * @param data_size Size of the data in bytes
+     * @param log_time Message log timestamp in nanoseconds
+     * @param publish_time Optional publish timestamp in nanoseconds (defaults to log_time when std::nullopt)
+     * @param sequence Optional message sequence number (defaults to 0)
+     * @return true if successful, false otherwise
+     */
+    bool WriteCustomMessage(const std::string& topic, const std::byte* data, size_t data_size, mcap::Timestamp log_time, std::optional<mcap::Timestamp> publish_time = std::nullopt,
+                            uint32_t sequence = 0);
 
    private:
     /** @brief Buffers the auto-generated net.asam.osi.trace metadata if none is pending yet */
@@ -147,11 +192,11 @@ class MCAPTraceFileWriter final : public osi3::TraceFileWriter {
     /** @brief Writes the buffered net.asam.osi.trace record, filling min/max_osi_version from the channels */
     void FinalizeFileMetadata();
 
-    std::ofstream trace_file_;                         /**< Trace file stream */
-    mcap::McapWriter mcap_writer_;                     /**< MCAP writer instance */
-    mcap::McapWriterOptions mcap_options_{"protobuf"}; /**< MCAP writer configuration */
-    MCAPTraceFileChannel channel_{mcap_writer_};       /**< Delegated channel/schema management */
-    bool required_metadata_added_ = false;             /**< Flag to track if required metadata has been added */
+    std::ofstream trace_file_;                                                             /**< Trace file stream */
+    std::unique_ptr<mcap::McapWriter> mcap_writer_ = std::make_unique<mcap::McapWriter>(); /**< MCAP writer instance (recreated on Close() so prior schemas/channels do not leak) */
+    mcap::McapWriterOptions mcap_options_{"protobuf"};                                     /**< MCAP writer configuration */
+    MCAPTraceFileChannel channel_{*mcap_writer_};                                          /**< Delegated channel/schema management */
+    bool required_metadata_added_ = false;                                                 /**< Flag to track if required metadata has been added */
     /** @brief Buffered net.asam.osi.trace record, written at Close() once OSI versions are known */
     std::optional<mcap::Metadata> pending_osi_metadata_;
 };
