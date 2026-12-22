@@ -160,12 +160,11 @@ dependencies:
 # ===========================================================================
 # Use these combinations in CI workflows:
 #
-# ci_build.yml (Ubuntu):     build + test + coverage
-# ci_build.yml (macOS):      build + test
-# ci_build.yml (vcpkg):      (vcpkg handles all via vcpkg.json)
-# ci_lint.yml:               build + test + lint
-# ci_format.yml:             dev (clang-format only)
-# cd_docs.yml:               docs + pip install -e "python/[docs]" (Doxygen XML → Sphinx HTML)
+# ci_cpp.yml (Ubuntu):        build + test + coverage
+# ci_cpp.yml (vcpkg):         (vcpkg handles all via vcpkg.json)
+# ci_cpp_lint.yml:            build + test + lint
+# ci_cpp_format.yml:          dev (clang-format only)
+# cd_docs.yml:                docs + pip install -e "python/[docs]" (Doxygen XML → Sphinx HTML)
 
 ci_jobs:
   ubuntu_build:

@@ -18,10 +18,11 @@ The CI/CD pipeline is split into modular workflow files for clarity and maintain
 | `ci_cpp_lint.yml`   | CI           | C++ static analysis with clang-tidy     |
 | `ci_cpp.yml`        | CI           | C++ build and test on all platforms     |
 | `ci_python.yml`     | CI           | Python lint, test, and package checks   |
-| `ci_compliance.yml` | CI           | DCO and Conventional Commits checks     |
-| `spdx_check.yml`    | CI           | REUSE/SPDX license compliance (standalone) |
-| `cd_docs.yml`       | CD           | Build and deploy documentation          |
-| `cd_release.yml`    | CD           | Create releases and publish to PyPI     |
+| `ci_compliance.yml` | CI           | DCO and Conventional Commits checks                       |
+| `spdx_check.yml`    | CI           | REUSE/SPDX license compliance (PRs and release workflow)  |
+| `cd_docs.yml`       | CD           | Build and deploy documentation                            |
+| `cd_testpypi.yml`   | CD           | Publish dev Python packages to TestPyPI on pushes to main |
+| `cd_release.yml`    | CD           | Run full CI gates, create releases, and publish to PyPI   |
 
 ## Naming Convention
 
@@ -34,12 +35,12 @@ The CI/CD pipeline is split into modular workflow files for clarity and maintain
 
 When a PR is opened or updated against `main`:
 
-1. **Format Check** - Verify code follows clang-format style
-2. **Lint** - Run clang-tidy static analysis
-3. **Build** - Compile on Ubuntu, Windows, and macOS
-4. **Test** - Run unit tests on all platforms
-5. **DCO Check** - Verify all commits have DCO sign-off
-6. **Conventional Commits** - Verify commit message format
+1. **C++ Format Check** - Verify code follows `clang-format-18` style
+2. **C++ Lint** - Run `clang-tidy-18` static analysis
+3. **C++ Build & Test** - Compile and run GoogleTest across Ubuntu, Windows, and macOS
+4. **Python SDK** - Run `ruff` lint/format, `pytest` across Linux/Windows/macOS (Python 3.11–3.15), and package build verification
+5. **Documentation Build** - Build Doxygen XML + Sphinx HTML documentation
+6. **Compliance Checks** - Verify DCO sign-off, Conventional Commits, and REUSE/SPDX license headers
 
 ### On Push to Main
 
@@ -52,12 +53,10 @@ When code is pushed to `main`:
 
 ### ci_cpp_format.yml - Format Check
 
-Verifies C++ code formatting using the repository's pinned clang-format major version (`18`).
+Verifies C++ code formatting using the repository's pinned clang-format major version (`18`):
 
-```yaml
-# Checks files in: cpp/src/, cpp/include/, cpp/tests/, cpp/examples/
-find cpp/src cpp/include cpp/tests cpp/examples -name "*.cpp" -o -name "*.h" | \
-xargs clang-format-18 --dry-run --Werror
+```bash
+make lint cpp
 ```
 
 **Fails if:** Any file is not properly formatted.
@@ -66,11 +65,11 @@ xargs clang-format-18 --dry-run --Werror
 
 Runs clang-tidy via the pre-commit hook (clang-tidy is opt-in by default in hooks).
 
-```yaml
+```bash
 cmake --preset base -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 cmake --build --preset base --parallel
 bash scripts/setup-dev.sh
-$(git rev-parse --git-path hooks)/pre-commit --all-files --run-tidy --skip-format
+$(git rev-parse --git-path hooks)/pre-commit --all-files --run-tidy --skip-format --skip-python
 ```
 
 **Fails if:** Any clang-tidy warning is emitted.
@@ -105,7 +104,7 @@ Shared OSI coverage:
 - Both jobs use a **dynamic vcpkg triplet** so that protobuf (and abseil) are also shared. Without this, static protobuf is linked into both the shared OSI library and the consumer binary, causing duplicate descriptor registration crashes.
 - Windows shared OSI is **not tested** — protobuf-generated code lacks `__declspec(dllexport)` for data symbols, making shared OSI DLLs unusable on MSVC. See [osi-cpp docs](https://opensimulationinterface.github.io/osi-antora-generator/asamosi/latest/interface/setup/setting_up_osi_cpp.html).
 
-### Unit Tests (in ci_build.yml)
+### Unit Tests (in ci_cpp.yml)
 
 Tests are run as part of the build workflow using CTest:
 
@@ -155,12 +154,13 @@ This saves CI resources and provides faster feedback.
 
 For PRs to be mergeable, the following checks must pass:
 
-- [ ] Format Check
-- [ ] Clang-Tidy
-- [ ] Build (all platforms)
-- [ ] Tests (all platforms)
-- [ ] DCO Sign-off Check
-- [ ] Conventional Commits Check
+- [ ] C++ Format Check (`clang-format-18`)
+- [ ] C++ Static Analysis (`clang-tidy-18`)
+- [ ] C++ Build & Tests (Ubuntu, Windows, macOS)
+- [ ] Python Lint (`ruff`), Tests (Python 3.11–3.14), and Package Build
+- [ ] Documentation Build
+- [ ] REUSE/SPDX License Compliance
+- [ ] DCO Sign-off & Conventional Commits Checks
 
 ## Badge Status
 

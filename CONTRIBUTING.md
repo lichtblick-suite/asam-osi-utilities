@@ -23,7 +23,7 @@ All commits must:
 
 2. **Include DCO sign-off**: `git commit -s -m "message"`
 
-3. **Be GPG signed**: `git commit -S -s -m "message"`
+3. **Be cryptographically signed (GPG or SSH)**: `git commit -S -s -m "message"`
 
 ### Commit Types
 

@@ -13,7 +13,7 @@ Thank you for your interest in contributing to ASAM OSI Utilities! This document
 - [Conventional Commits](#conventional-commits)
 - [Developer Certificate of Origin (DCO)](#developer-certificate-of-origin-dco)
 - [DCO Sign-Off Methods](#dco-sign-off-methods)
-- [GPG Signed Commits](#gpg-signed-commits)
+- [Signed Commits (GPG or SSH)](#signed-commits-gpg-or-ssh)
 - [Setup and Workflow](#setup-and-workflow)
 - [Pull Request Process](#pull-request-process)
 
@@ -137,9 +137,9 @@ If you've pushed your changes to GitHub already you'll need to force push your b
 git push --force-with-lease
 ```
 
-## GPG Signed Commits
+## Signed Commits (GPG or SSH)
 
-In addition to the DCO sign-off, we **require** all commits to be GPG signed. This provides cryptographic verification that commits actually come from the stated author.
+In addition to the DCO sign-off, we **require** all commits to be cryptographically signed (GPG or SSH key registered on GitHub). This provides cryptographic verification that commits actually come from the stated author.
 
 ### Setting Up GPG Signing
 
@@ -188,8 +188,9 @@ Use the focused pages for everyday steps:
 ### Before Submitting
 
 - [ ] All commits are signed-off (DCO)
-- [ ] All commits are GPG signed
-- [ ] Code passes formatting checks
+- [ ] All commits are cryptographically signed (GPG or SSH)
+- [ ] New files include SPDX license headers (`REUSE` compliant)
+- [ ] Code passes formatting and lint checks
 - [ ] All tests pass
 - [ ] Commit messages follow Conventional Commits
 

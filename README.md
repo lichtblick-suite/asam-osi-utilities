@@ -52,7 +52,7 @@ make test python    # run Python tests
 
 ## Features
 
-- Read/write OSI trace files in [MCAP format](https://mcap.dev/) with lz4/zstd compression
+- Read/write OSI trace files in [MCAP format](https://mcap.dev/) with lz4/zstd compression, custom (non-OSI) channels, and mandatory OSI metadata validation
 - Read/write single-channel binary (`.osi`) and text (`.txth`) trace files
 - Convert between trace file formats
 - Cross-platform: Linux, Windows, macOS
@@ -86,9 +86,11 @@ Both the C++ and Python SDKs ship with matching examples covering all supported 
 | `example_txth_writer` | `example_txth_writer.py` | Write human-readable `.txth` files |
 | `example_txth_reader` | `example_txth_reader.py` | Read `.txth` files |
 | `example_mcap_multi_channel_writer` | `example_mcap_multi_channel_writer.py` | Multi-topic MCAP with mixed channels |
+| `optimize_mcap_compression` | `optimize_mcap_compression.py` | Re-encode MCAP files with optimal zstd/lz4 chunk compression |
 | `convert_osi2mcap` | `convert_osi2mcap.py` | Convert `.osi` → `.mcap` |
 | `convert_gt2sv` | — | Convert GroundTruth → SensorView |
 | — | `example_reader_factory.py` | Format auto-detection, timestamp utilities, and FilenameUtils |
+| — | `example_channel_reader.py` | Format-agnostic single-channel reader API |
 | `benchmark` | `benchmark.py` | Throughput benchmark for all formats |
 
 See [cpp/examples/README.md](cpp/examples/README.md) and [python/examples/README.md](python/examples/README.md) for full details.

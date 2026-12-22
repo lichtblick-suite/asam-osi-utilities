@@ -53,7 +53,7 @@ python example_mcap_reader.py /path/to/file.mcap --factory
 
 ### example_mcap_writer
 
-Writes 10 SensorView frames to an MCAP file in the system temp directory.
+Writes 10 SensorView frames to an MCAP file in `.playground/` at the repository root.
 
 ```bash
 python example_mcap_writer.py
@@ -90,7 +90,7 @@ python example_single_channel_binary_reader.py /path/to/file.osi --type SensorVi
 
 ### example_single_channel_binary_writer
 
-Writes 10 SensorView frames to a binary .osi file in the system temp directory.
+Writes 10 SensorView frames to a binary `.osi` file in `.playground/` at the repository root.
 
 ```bash
 python example_single_channel_binary_writer.py
@@ -107,7 +107,7 @@ python example_txth_reader.py /path/to/file.txth --type SensorView
 
 ### example_txth_writer
 
-Writes 10 SensorView frames to a text .txth file in the system temp directory.
+Writes 10 SensorView frames to a text `.txth` file in `.playground/` at the repository root.
 
 ```bash
 python example_txth_writer.py

@@ -55,7 +55,7 @@ git checkout main
 git pull --recurse-submodules
 ```
 
-### 2. Update Version
+### 2. Update Version and Verify Pre-Release
 
 Update the version in `vcpkg.json`:
 
@@ -72,6 +72,16 @@ git commit -S -s -m "chore: bump version to 1.0.0"
 git push origin main
 ```
 
+Wait for both the **CI** workflow and **Publish to TestPyPI** (`cd_testpypi.yml`) to pass on `main`,
+then smoke-test the TestPyPI pre-release wheel in a clean virtual environment:
+
+```bash
+pip install --index-url https://test.pypi.org/simple/ \
+  --extra-index-url https://pypi.org/simple/ \
+  --pre asam-osi-utilities
+python -c "from importlib.metadata import version; import osi3, osi_utilities; print(version('asam-osi-utilities'), osi3.__version__)"
+```
+
 ### 3. Trigger the Release
 
 1. Go to **Actions** → **Release** workflow
@@ -82,12 +92,13 @@ git push origin main
 
 The workflow will:
 
-- Validate the version format
-- Run full CI checks (format, lint, build, test)
+- Validate the version format and confirm the tag does not exist
+- Run full CI checks (C++ format, clang-tidy, REUSE/SPDX, Python lint/tests/package-verify, and C++ build/tests)
 - Build release artifacts for all platforms
 - Generate changelog from conventional commits
 - Create a Git tag
 - Create a GitHub Release with artifacts
+- Build, verify, and publish the Python package to PyPI
 
 ### 4. Post-Release
 
