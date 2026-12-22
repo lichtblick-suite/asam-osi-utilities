@@ -173,15 +173,14 @@ vendor-osi3:
 # ---------------------------------------------------------------------------
 package: vendor-osi3
 	@echo "[INFO] Building Python package..."
+	@rm -rf dist/ build/
 	$(PIP) install build
-	$(PYTHON) -m build
+	@$(PYTHON) -m build; status=$$?; rm -rf osi3/; exit $$status
 	@echo "[OK] Package built in dist/"
 
 package-verify: package
-	@echo "[INFO] Verifying package installation..."
-	$(PIP) install dist/*.whl
-	$(PYTHON) -c "from osi_utilities import MessageType, create_reader; print('[OK] Package import OK')"
-	$(PYTHON) -c "import osi3; print('[OK] Bundled osi3 version:', osi3.__version__)"
+	@echo "[INFO] Verifying package installation in an isolated venv..."
+	$(PYTHON) ../scripts/verify_python_package.py dist
 
 # ---------------------------------------------------------------------------
 # Cleaning
