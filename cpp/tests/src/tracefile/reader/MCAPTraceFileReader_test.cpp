@@ -91,8 +91,7 @@ TEST_F(McapTraceFileReaderTest, OpenNonexistentFile) { EXPECT_FALSE(reader_.Open
 
 TEST_F(McapTraceFileReaderTest, OpenWithReaderOptions) {
     mcap::ReadMessageOptions options;
-    options.startTime = 1000000;
-    options.endTime = options.startTime + 1;
+    options.startingAt(1000000).endingBefore(1000001);
     ASSERT_TRUE(reader_.Open(test_file_.string(), options));
 
     // Verify behavior with the configured options
@@ -264,8 +263,7 @@ TEST_F(McapTraceFileReaderTest, CloseAndReopenWithDifferentOptions) {
     reader_.Close();
 
     mcap::ReadMessageOptions options;
-    options.startTime = 0;
-    options.endTime = 1;
+    options.startingAt(0).endingBefore(1);
     EXPECT_TRUE(reader_.Open(test_file_, options));
     reader_.Close();
 }
