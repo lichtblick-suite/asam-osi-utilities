@@ -28,7 +28,7 @@ The package exposes two API levels:
 
 1. `Channel abstraction` (simple API) via `open_channel(...)`
 - Use this when you want to read one logical channel and get protobuf messages directly.
-- Works across `.osi` and `.mcap`.
+- Works across `.osi`, `.mcap`, and `.txth`.
 
 2. `Advanced tracefile API` via `create_reader(...)` and concrete readers/writers
 - Use this when you need explicit control over topics, decoder mode, metadata, writer behavior, or multi-channel features.
@@ -141,7 +141,7 @@ with SingleTraceWriter() as writer:
     writer.write_message(sensor_view)
 ```
 
-For multi-channel MCAP writing, use `MultiTraceWriter` or `MCAPChannel`.
+For multi-channel MCAP writing (including custom non-OSI channels via `add_custom_channel()` / `write_custom_message()`), use `MultiTraceWriter` or `MCAPChannel`.
 
 ## Development
 

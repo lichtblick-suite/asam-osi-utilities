@@ -52,7 +52,7 @@ It creates the example file `sv_example.mcap` in the `.playground/` directory at
 This example demonstrates two approaches for writing multi-channel MCAP files:
 
 **Part 1 — MCAPTraceFileWriter (pure OSI, multi-topic):**
-Uses the high-level `MCAPTraceFileWriter` API to register multiple OSI channels (including two channels sharing the same SensorView schema for automatic deduplication) and writes messages in a simulation loop.
+Uses the high-level `MCAPTraceFileWriter` API to register multiple OSI channels (including two channels sharing the same SensorView schema for automatic deduplication) and writes messages in a simulation loop. (`MCAPTraceFileWriter` also supports non-OSI custom channels directly via `AddCustomChannel()` / `WriteCustomMessage()`.)
 
 **Part 2 — MCAPTraceFileChannel (mixed OSI / non-OSI):**
 Uses an externally-managed `mcap::McapWriter` together with the `MCAPTraceFileChannel` helper to mix OSI and non-OSI channels (JSON) in a single MCAP file, then reads it back with incompatible message filtering via `SetSkipIncompatibleMessages(true)`.
@@ -121,4 +121,16 @@ by default to exploit the high structural redundancy in OSI protobuf messages.
 
 # Custom settings
 ./optimize_mcap_compression recording.mcap --chunk-size 16 --compression-level slow
+```
+
+### benchmark
+
+Benchmarks read/write throughput across MCAP, binary `.osi`, and `.txth` formats.
+
+```bash
+# Synthetic mode — generate N messages and benchmark
+./benchmark synthetic 100
+
+# File mode — benchmark an existing .osi file
+./benchmark file /path/to/file.osi
 ```

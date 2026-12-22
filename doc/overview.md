@@ -5,7 +5,7 @@ SPDX-License-Identifier: MPL-2.0
 
 # Overview
 
-ASAM OSI Utilities is a C++ library that provides tools for working with [ASAM Open Simulation Interface (OSI)](https://opensimulationinterface.github.io/osi-antora-generator/asamosi/latest/specification/index.html) trace files.
+ASAM OSI Utilities is a C++ and Python library that provides tools for working with [ASAM Open Simulation Interface (OSI)](https://opensimulationinterface.github.io/osi-antora-generator/asamosi/latest/specification/index.html) trace files.
 
 ## What is OSI?
 
@@ -23,7 +23,7 @@ This library supports three OSI trace file formats:
 
 The [MCAP format](https://mcap.dev/) is the recommended format for storing OSI data. It provides:
 
-- **Multiple channels** - Store different OSI message types in the same file
+- **Multiple channels** - Store different OSI message types alongside custom (non-OSI) data streams in the same file
 - **Random access** - Quickly seek to any point in time
 - **Compression** - Built-in support for lz4 and zstd compression
 - **Metadata** - Rich metadata including schemas, timestamps, and custom fields
@@ -64,6 +64,14 @@ channels, supplied values are kept, falling back to the linked OSI library versi
 the linked OSI library version. With an external MCAP writer, call
 `MCAPTraceFileChannel::FillOsiVersionRange()` / `MCAPChannel.fill_osi_version_range()` after
 registering the OSI channels.
+
+Both C++ and Python writers validate mandatory `net.asam.osi.trace` file metadata fields
+(`version`, `min_osi_version`, `max_osi_version`, `min_protobuf_version`,
+`max_protobuf_version`, plus `zero_time`/`creation_time` when provided) and mandatory OSI
+channel metadata fields (`net.asam.osi.trace.channel.osi_version`,
+`net.asam.osi.trace.channel.protobuf_version`) against the OSI trace file specification
+before writing. Custom (non-OSI) channels added via `AddCustomChannel()` /
+`add_custom_channel()` pass caller metadata verbatim without auto-injecting OSI channel keys.
 
 ### Single-Channel Binary
 
@@ -113,31 +121,31 @@ The library supports all OSI top-level message types:
 | `osi3::TrafficUpdate`           | Traffic state updates    |
 | `osi3::MotionRequest`           | Motion planning requests |
 | `osi3::StreamingUpdate`         | Streaming data updates   |
-| `osi3::ReductionConfiguration`  | Data reduction config    |
 
 ## Library Components
 
-### Trace File Readers
+### C++ Trace File Readers & Writers
 
-| Class                                      | Description              |
-| ------------------------------------------ | ------------------------ |
-| `osi3::MCAPTraceFileReader`                | Read MCAP trace files    |
-| `osi3::SingleChannelBinaryTraceFileReader` | Read `.osi` binary files |
-| `osi3::TXTHTraceFileReader`                | Read `.txth` text files  |
+| Class                                      | Description                                               |
+| ------------------------------------------ | --------------------------------------------------------- |
+| `osi3::MCAPTraceFileReader`                | Read MCAP trace files                                     |
+| `osi3::SingleChannelBinaryTraceFileReader` | Read `.osi` binary files                                  |
+| `osi3::TXTHTraceFileReader`                | Read `.txth` text files                                   |
+| `osi3::MCAPTraceFileWriter`                | Write MCAP trace files (OSI + custom channels)            |
+| `osi3::SingleChannelBinaryTraceFileWriter` | Write `.osi` binary files                                 |
+| `osi3::TXTHTraceFileWriter`                | Write `.txth` text files                                  |
+| `osi3::MCAPTraceFileChannel`               | OSI & custom channel helper for external MCAP writers     |
 
-### Trace File Writers
+### Python SDK (`osi_utilities`)
 
-| Class                                      | Description               |
-| ------------------------------------------ | ------------------------- |
-| `osi3::MCAPTraceFileWriter`                | Write MCAP trace files    |
-| `osi3::SingleChannelBinaryTraceFileWriter` | Write `.osi` binary files |
-| `osi3::TXTHTraceFileWriter`                | Write `.txth` text files  |
-
-### Integration Helpers
-
-| Class                        | Description                                           |
-| ---------------------------- | ----------------------------------------------------- |
-| `osi3::MCAPTraceFileChannel` | OSI channel helper for external MCAP writer integration |
+| Symbol                                          | Description                                                |
+| ----------------------------------------------- | ---------------------------------------------------------- |
+| `open_channel` / `open_channel_writer`          | Format-agnostic single-channel reader/writer API           |
+| `create_reader`                                 | Factory auto-detecting `.mcap`, `.osi`, or `.txth`         |
+| `MultiTraceReader` / `MultiTraceWriter`         | Read/write MCAP trace files (OSI + custom channels)        |
+| `SingleTraceReader` / `SingleTraceWriter`       | Read/write `.osi` binary files                             |
+| `ProtobufTextFormatTraceReader` / `...Writer`   | Read/write `.txth` text files                              |
+| `MCAPChannel`                                   | OSI & custom channel helper for external MCAP writers      |
 
 ## Example Usage
 

@@ -61,8 +61,28 @@ jobs:
           fi
 
   # ===========================================================================
-  # Build with release artifacts (reuses ci_cpp.yml)
+  # Full CI gates (format, lint, REUSE, Python SDK, C++ release artifacts)
   # ===========================================================================
+  format:
+    name: C++ Format
+    needs: validate
+    uses: ./.github/workflows/ci_cpp_format.yml
+
+  lint:
+    name: C++ Lint
+    needs: validate
+    uses: ./.github/workflows/ci_cpp_lint.yml
+
+  reuse:
+    name: REUSE Compliance
+    needs: validate
+    uses: ./.github/workflows/spdx_check.yml
+
+  python:
+    name: Python
+    needs: validate
+    uses: ./.github/workflows/ci_python.yml
+
   build:
     name: Build
     needs: validate
@@ -76,7 +96,7 @@ jobs:
   # ===========================================================================
   release:
     name: Create Release
-    needs: [validate, build]
+    needs: [validate, format, lint, reuse, python, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -192,10 +212,10 @@ jobs:
           python-version: '3.12'
           cache: 'pip'
 
-      - name: Build Python package
+      - name: Build and verify Python package
         run: |
           make setup
-          cd python && make package
+          cd python && make package-verify
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1

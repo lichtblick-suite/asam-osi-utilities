@@ -60,12 +60,13 @@ Linkage expectations:
 
 | Flag | Default | Effect |
 | --- | --- | --- |
+| `BUILD_EXAMPLES` | `ON` | Builds example programs (`cpp/examples/`). |
 | `BUILD_TESTING` | `OFF` | Builds unit tests (`cpp/tests/`). |
 | `OSIUTILITIES_RUN_TESTS` | `OFF` | Runs tests after build (implies `BUILD_TESTING=ON`). |
 | `BUILD_DOCS` | `OFF` | Builds documentation (Doxygen XML + Sphinx HTML). |
-| `BUILD_EXAMPLES` | `ON` | Builds example programs (`cpp/examples/`). |
-| `OSIUTILITIES_DOCS_ONLY` | `OFF` | Docs-only build (skips library/examples/tests). |
+| `OSIUTILITIES_DOCS_ONLY` | `OFF` | Docs-only build (implies `BUILD_DOCS=ON`, skips library/examples/tests). |
 | `LINK_WITH_SHARED_OSI` | `OFF` | Link utils with shared OSI library instead of static. |
+| `CODE_COVERAGE` | `OFF` | Enable code coverage instrumentation (GCC/Clang). |
 
 Notes:
 - `cmake --preset vcpkg` is equivalent to explicitly setting `-DBUILD_TESTING=OFF -DOSIUTILITIES_RUN_TESTS=OFF` **as long as you start from a clean build directory**.
@@ -107,8 +108,7 @@ cmake --build --preset base --target library_api_doc
 
 Generated HTML is written to `doc/html/index.html`.
 
-If you use vcpkg, install docs tools with the `docs` feature
-(for example, set `VCPKG_MANIFEST_FEATURES=docs`).
+Install Doxygen and Graphviz via your system package manager (`dependencies.docs.*` in `.github/dependencies.yml`).
 
 ---
 
@@ -167,17 +167,16 @@ cmake --build --preset vcpkg --parallel $(nproc)
 
 #### (Linux) 3b. Build & Install the Python SDK
 
-The Python SDK is built separately from the C++ library using pip:
+Install released wheels directly from PyPI:
 
 ```bash
-pip install ./python            # install from source
-pip install ./python[dev]       # install with development extras (pytest, ruff, mypy)
+pip install asam-osi-utilities
 ```
 
-Or via the Makefile (creates a virtual environment automatically):
+For local source development (installs `submodules/osi-python` and `python/[dev,docs]` into a virtual environment):
 
 ```bash
-make setup      # create venv + editable install with dev extras
+make setup        # create venv + editable install with dev and docs extras
 make test python  # run Python tests
 ```
 
@@ -376,13 +375,17 @@ Without these files the fixture-based tests will skip gracefully via `GTEST_SKIP
 
 ## CMake Presets
 
-The project includes CMake presets for common configurations:
+The project includes CMake presets for common configurations (see `CMakePresets.json`):
 
-| Preset                     | Description                                                                  |
-| -------------------------- | ---------------------------------------------------------------------------- |
-| `base`                     | Standard build without vcpkg (manual dependencies needed)                    |
-| `vcpkg`                    | Build with vcpkg (`VCPKG_ROOT` required), default for Linux/macOS and common Windows executable workflows |
-| `vcpkg-windows-static-md`  | Windows vcpkg build for static-library-oriented packaging with dynamic MSVC runtime |
+| Preset                    | Description                                                                                        |
+| ------------------------- | -------------------------------------------------------------------------------------------------- |
+| `base`                    | Standard build without vcpkg (manual/system dependencies)                                          |
+| `vcpkg`                   | Build with vcpkg (`VCPKG_ROOT` required), default for Linux/macOS and common Windows workflows     |
+| `ninja`                   | Ninja build inheriting `vcpkg`, exporting `compile_commands.json` for `clang-tidy`                 |
+| `vcpkg-windows-static-md` | Windows vcpkg build for static-library-oriented packaging with dynamic MSVC runtime                |
+| `vcpkg-shared`            | Base shared-OSI preset (`LINK_WITH_SHARED_OSI=ON`); pair with a dynamic triplet                    |
+| `vcpkg-shared-linux`      | Shared OSI on Linux with `x64-linux-dynamic` triplet (protobuf + abseil shared)                    |
+| `vcpkg-shared-macos`      | Shared OSI on macOS with `arm64-osx-dynamic` triplet (protobuf + abseil shared)                    |
 
 Use presets with:
 
@@ -391,20 +394,7 @@ cmake --preset <preset-name>
 cmake --build --preset <preset-name>
 ```
 
----
-
-## CMake Options
-
-| Option                   | Default | Description                                                        |
-| ------------------------ | ------- | ------------------------------------------------------------------ |
-| `BUILD_EXAMPLES`         | `ON`    | Build example programs                                             |
-| `BUILD_DOCS`             | `OFF`   | Enable the `library_api_doc` target                                |
-| `OSIUTILITIES_DOCS_ONLY` | `OFF`   | Build docs only (implies `BUILD_DOCS=ON`, disables tests/examples) |
-| `BUILD_TESTING`          | `OFF`   | Build unit tests                                                   |
-| `OSIUTILITIES_RUN_TESTS` | `OFF`   | Run tests as part of the default build (implies `BUILD_TESTING`)   |
-| `CODE_COVERAGE`          | `OFF`   | Enable code coverage (GCC only)                                    |
-
-Example:
+See the [Build Flag Matrix](#build-flag-matrix) above for all CMake options, for example:
 
 ```bash
 cmake --preset base -DBUILD_EXAMPLES=OFF -DBUILD_TESTING=ON
@@ -417,7 +407,7 @@ Dependency mapping (system packages vs vcpkg):
 
 - **System-package builds (no vcpkg):** use `dependencies.build.*`, plus `dependencies.test.*` and/or `dependencies.docs.*` as needed.
 - **vcpkg builds:** install only `dependencies.vcpkg_host.*` (tools). Library deps (protobuf/lz4/zstd/gtest) come from `vcpkg.json`.
-  Enable vcpkg features like `tests`/`docs` via `VCPKG_MANIFEST_FEATURES`.
+  Enable vcpkg features like `tests` via `VCPKG_MANIFEST_FEATURES=tests`.
 
 Build combinations (what you actually install):
 
@@ -439,7 +429,7 @@ The first build with vcpkg takes 10-15 minutes because it compiles protobuf, abs
 
 If cmake configure fails, try:
 
-1. Delete the `build` folder completely
+1. Delete the `build-vcpkg` folder completely
 2. Open a new terminal (ensure `VCPKG_ROOT` is set)
 3. Run cmake configure again
 
