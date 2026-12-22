@@ -86,17 +86,13 @@ auto MCAPTraceFileWriter::AddFileMetadata(const mcap::Metadata& metadata) -> boo
             return false;
         }
 
-        constexpr std::array<const char*, 5> kRequiredFields = {"version", "min_osi_version", "max_osi_version", "min_protobuf_version", "max_protobuf_version"};
-        for (const auto& field : kRequiredFields) {
-            if (metadata.metadata.find(field) == metadata.metadata.end()) {
-                std::cerr << "ERROR: cannot add net.asam.osi.trace metadata record without a " << field << " field.\n";
-                return false;
-            }
+        mcap::Metadata validated = metadata;
+        std::string error_message;
+        if (!mcap_utils::ValidateAndNormalizeOsiFileMetadata(validated.metadata, error_message)) {
+            std::cerr << "ERROR: cannot add net.asam.osi.trace metadata record: " << error_message << '\n';
+            return false;
         }
-        pending_osi_metadata_ = metadata;
-        // "version" is the OSI trace-file format version and must be major.minor.patch; normalize
-        // any caller-supplied pre-release/build suffix (e.g. "3.8.0-rc1" -> "3.8.0") for conformance.
-        pending_osi_metadata_->metadata["version"] = mcap_utils::NormalizeOsiVersionString(pending_osi_metadata_->metadata["version"]);
+        pending_osi_metadata_ = std::move(validated);
         required_metadata_added_ = true;
         return true;
     }

@@ -15,12 +15,14 @@
 #include <chrono>
 #include <cstdint>
 #include <iomanip>
+#include <limits>
 #include <mcap/mcap.hpp>
 #include <optional>
 #include <regex>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 
 #include "osi_version.pb.h"
@@ -105,11 +107,83 @@ inline auto ParseOsiVersion(const std::string& version) -> std::optional<OsiVers
     }
 }
 
-/**
- * @brief Formats an OSI version triple as a ``major.minor.patch`` string.
- */
+/** @brief Formats an OSI version triple as a ``major.minor.patch`` string. */
 inline auto OsiVersionToString(const OsiVersion& version) -> std::string {
     return std::to_string(version[0]) + "." + std::to_string(version[1]) + "." + std::to_string(version[2]);
+}
+
+/** @brief Parses a single unsigned 32-bit version component, returning ``std::nullopt`` on overflow or invalid input. */
+inline auto TryParseUint32Component(const std::string& token) -> std::optional<uint32_t> {
+    try {
+        const auto value = std::stoull(token);
+        if (value > std::numeric_limits<uint32_t>::max()) {
+            return std::nullopt;
+        }
+        return static_cast<uint32_t>(value);
+    } catch (const std::out_of_range&) {
+        return std::nullopt;
+    } catch (const std::invalid_argument&) {
+        return std::nullopt;
+    }
+}
+
+/**
+ * @brief Strictly parses a ``major.minor.patch`` version string per the OSI trace file specification.
+ *
+ * Rejects leading/trailing whitespace, leading zeros (e.g. ``"03.8.0"``), pre-release/build suffixes,
+ * and components overflowing ``uint32_t``.
+ *
+ * @param version The version string to validate and parse
+ * @return The parsed version triple, or ``std::nullopt`` if malformed
+ */
+inline auto ParseStrictVersion(const std::string& version) -> std::optional<OsiVersion> {
+    static const std::regex kStrictVersionRegex(R"((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))");
+    std::smatch match;
+    if (!std::regex_match(version, match, kStrictVersionRegex)) {
+        return std::nullopt;
+    }
+    const auto major = TryParseUint32Component(match[1].str());
+    const auto minor = TryParseUint32Component(match[2].str());
+    const auto patch = TryParseUint32Component(match[3].str());
+    if (!major.has_value() || !minor.has_value() || !patch.has_value()) {
+        return std::nullopt;
+    }
+    return OsiVersion{*major, *minor, *patch};
+}
+
+/**
+ * @brief Validates and normalizes a ``net.asam.osi.trace`` format ``version`` string.
+ *
+ * Accepts strict ``major.minor.patch`` or a valid SemVer string with pre-release/build
+ * metadata (e.g. ``"3.8.0-rc1"``, ``"3.9.0-alpha.2+build.7"``) and returns the normalized
+ * ``major.minor.patch`` core. Returns ``std::nullopt`` for malformed values.
+ */
+inline auto NormalizeAndValidateTraceFormatVersion(const std::string& version) -> std::optional<std::string> {
+    static const std::regex kTraceFormatVersionRegex(
+        R"((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)");
+    std::smatch match;
+    if (!std::regex_match(version, match, kTraceFormatVersionRegex)) {
+        return std::nullopt;
+    }
+    const auto major = TryParseUint32Component(match[1].str());
+    const auto minor = TryParseUint32Component(match[2].str());
+    const auto patch = TryParseUint32Component(match[3].str());
+    if (!major.has_value() || !minor.has_value() || !patch.has_value()) {
+        return std::nullopt;
+    }
+    return OsiVersionToString(OsiVersion{*major, *minor, *patch});
+}
+
+/**
+ * @brief Checks whether a timestamp string conforms to the OSI spec XML Schema ``dateTimeStamp`` lexical space.
+ *
+ * Used for ``zero_time`` and ``creation_time`` in ``net.asam.osi.trace`` metadata.
+ */
+inline auto IsValidXsdDateTimeStamp(const std::string& value) -> bool {
+    static const std::regex kXsdDateTimeStampRegex(R"(-?([1-9][0-9]{3,}|0[0-9]{3})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01]))"
+                                                   R"(T(([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]+)?|(24:00:00(\.0+)?)))"
+                                                   R"((Z|(\+|-)((0[0-9]|1[0-3]):[0-5][0-9]|14:00)))");
+    return std::regex_match(value, kXsdDateTimeStampRegex);
 }
 
 /**
@@ -221,6 +295,9 @@ inline auto PrepareRequiredFileMetadata(const std::string& trace_file_spec_versi
 /** @brief Channel metadata key holding the OSI version of the channel's data */
 inline constexpr const char* kChannelOsiVersionKey = "net.asam.osi.trace.channel.osi_version";
 
+/** @brief Channel metadata key holding the protobuf version used to create the channel's data */
+inline constexpr const char* kChannelProtobufVersionKey = "net.asam.osi.trace.channel.protobuf_version";
+
 /**
  * @brief Adds OSI-required metadata to channel metadata map
  *
@@ -233,9 +310,99 @@ inline void AddOsiChannelMetadata(std::unordered_map<std::string, std::string>& 
     if (channel_metadata.find(kChannelOsiVersionKey) == channel_metadata.end()) {
         channel_metadata[kChannelOsiVersionKey] = GetOsiVersionString();
     }
-    if (channel_metadata.find("net.asam.osi.trace.channel.protobuf_version") == channel_metadata.end()) {
-        channel_metadata["net.asam.osi.trace.channel.protobuf_version"] = GetProtobufVersionString();
+    if (channel_metadata.find(kChannelProtobufVersionKey) == channel_metadata.end()) {
+        channel_metadata[kChannelProtobufVersionKey] = GetProtobufVersionString();
     }
+}
+
+/**
+ * @brief Validates mandatory OSI channel metadata fields against the OSI trace file specification.
+ *
+ * Ensures ``net.asam.osi.trace.channel.osi_version`` and ``net.asam.osi.trace.channel.protobuf_version``
+ * are present and strictly match ``major.minor.patch``.
+ *
+ * @param channel_metadata The channel metadata map to validate
+ * @throws std::invalid_argument if a mandatory field is missing or malformed
+ */
+inline void ValidateOsiChannelMetadata(const std::unordered_map<std::string, std::string>& channel_metadata) {
+    for (const char* key : {kChannelOsiVersionKey, kChannelProtobufVersionKey}) {
+        const auto it = channel_metadata.find(key);
+        if (it == channel_metadata.end()) {
+            throw std::invalid_argument(std::string("Missing required OSI channel metadata field '") + key + "'");
+        }
+        if (!ParseStrictVersion(it->second).has_value()) {
+            throw std::invalid_argument(std::string("Invalid OSI channel metadata field '") + key + "': '" + it->second + "' (expected major.minor.patch)");
+        }
+    }
+}
+
+/**
+ * @brief Validates mandatory fields (and normative timestamp fields, if present) of a ``net.asam.osi.trace`` record.
+ *
+ * Checks that ``version``, ``min_osi_version``, ``max_osi_version``, ``min_protobuf_version``, and
+ * ``max_protobuf_version`` are present and conform to ``major.minor.patch`` (allowing SemVer pre-release/build
+ * suffixes on ``version`` which are normalized to ``major.minor.patch``), that ``min <= max`` for both version
+ * ranges, and that optional ``zero_time`` / ``creation_time`` entries (if present) match the OSI XML Schema
+ * ``dateTimeStamp`` format. Mutates ``metadata["version"]`` only if all checks succeed.
+ *
+ * @param metadata The ``net.asam.osi.trace`` key-value map (``version`` normalized in-place on success)
+ * @param error_message Populated with a human-readable error description when returning ``false``
+ * @return ``true`` if valid, ``false`` otherwise
+ */
+inline auto ValidateAndNormalizeOsiFileMetadata(std::unordered_map<std::string, std::string>& metadata, std::string& error_message) -> bool {
+    constexpr std::array<const char*, 5> kRequiredFields = {"version", "min_osi_version", "max_osi_version", "min_protobuf_version", "max_protobuf_version"};
+    for (const char* field : kRequiredFields) {
+        if (metadata.find(field) == metadata.end()) {
+            error_message = std::string("missing required field '") + field + "'";
+            return false;
+        }
+    }
+
+    const auto normalized_version = NormalizeAndValidateTraceFormatVersion(metadata.at("version"));
+    if (!normalized_version.has_value()) {
+        error_message = "invalid 'version': '" + metadata.at("version") + "' (expected major.minor.patch)";
+        return false;
+    }
+
+    const auto min_osi = ParseStrictVersion(metadata.at("min_osi_version"));
+    if (!min_osi.has_value()) {
+        error_message = "invalid 'min_osi_version': '" + metadata.at("min_osi_version") + "' (expected major.minor.patch)";
+        return false;
+    }
+    const auto max_osi = ParseStrictVersion(metadata.at("max_osi_version"));
+    if (!max_osi.has_value()) {
+        error_message = "invalid 'max_osi_version': '" + metadata.at("max_osi_version") + "' (expected major.minor.patch)";
+        return false;
+    }
+    if (*min_osi > *max_osi) {
+        error_message = "'min_osi_version' (" + metadata.at("min_osi_version") + ") must not exceed 'max_osi_version' (" + metadata.at("max_osi_version") + ")";
+        return false;
+    }
+
+    const auto min_protobuf = ParseStrictVersion(metadata.at("min_protobuf_version"));
+    if (!min_protobuf.has_value()) {
+        error_message = "invalid 'min_protobuf_version': '" + metadata.at("min_protobuf_version") + "' (expected major.minor.patch)";
+        return false;
+    }
+    const auto max_protobuf = ParseStrictVersion(metadata.at("max_protobuf_version"));
+    if (!max_protobuf.has_value()) {
+        error_message = "invalid 'max_protobuf_version': '" + metadata.at("max_protobuf_version") + "' (expected major.minor.patch)";
+        return false;
+    }
+    if (*min_protobuf > *max_protobuf) {
+        error_message = "'min_protobuf_version' (" + metadata.at("min_protobuf_version") + ") must not exceed 'max_protobuf_version' (" + metadata.at("max_protobuf_version") + ")";
+        return false;
+    }
+
+    for (const char* time_field : {"zero_time", "creation_time"}) {
+        if (const auto it = metadata.find(time_field); it != metadata.end() && !IsValidXsdDateTimeStamp(it->second)) {
+            error_message = std::string("invalid '") + time_field + "': '" + it->second + "' (expected ISO 8601 XML Schema dateTimeStamp with timezone)";
+            return false;
+        }
+    }
+
+    metadata["version"] = *normalized_version;
+    return true;
 }
 
 }  // namespace osi3::mcap_utils

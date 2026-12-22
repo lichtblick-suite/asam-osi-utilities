@@ -736,3 +736,79 @@ TEST_F(MCAPTraceFileWriterTest, CustomChannelWithOsiSchemaNameNotMisclassifiedBy
     EXPECT_EQ(incompatible_count, 2);
     reader.Close();
 }
+
+TEST_F(MCAPTraceFileWriterTest, AddFileMetadataRejectsMalformedVersionsAndRanges) {
+    ASSERT_TRUE(writer_.Open(test_file_));
+
+    for (const char* bad_version : {"", "not-a-version", "3.8", "3.8.0.1", "3.8.0foo", "v3.8.0", "03.8.0", " 3.8.0", "3.8.0-", "4294967296.0.0"}) {
+        auto metadata = osi3::MCAPTraceFileWriter::PrepareRequiredFileMetadata();
+        metadata.metadata["version"] = bad_version;
+        EXPECT_FALSE(writer_.AddFileMetadata(metadata)) << "version=" << bad_version;
+    }
+
+    for (const char* field : {"min_osi_version", "max_osi_version", "min_protobuf_version", "max_protobuf_version"}) {
+        for (const char* bad_version : {"", "bad", "3.8", "3.8.0-rc1", "03.8.0", "4294967296.0.0"}) {
+            auto metadata = osi3::MCAPTraceFileWriter::PrepareRequiredFileMetadata();
+            metadata.metadata[field] = bad_version;
+            EXPECT_FALSE(writer_.AddFileMetadata(metadata)) << field << "=" << bad_version;
+        }
+    }
+
+    // Inverted OSI range (including numeric 3.10.0 > 3.9.0)
+    {
+        auto metadata = osi3::MCAPTraceFileWriter::PrepareRequiredFileMetadata();
+        metadata.metadata["min_osi_version"] = "3.10.0";
+        metadata.metadata["max_osi_version"] = "3.9.0";
+        EXPECT_FALSE(writer_.AddFileMetadata(metadata));
+    }
+
+    // Inverted protobuf range
+    {
+        auto metadata = osi3::MCAPTraceFileWriter::PrepareRequiredFileMetadata();
+        metadata.metadata["min_protobuf_version"] = "6.0.0";
+        metadata.metadata["max_protobuf_version"] = "5.29.3";
+        EXPECT_FALSE(writer_.AddFileMetadata(metadata));
+    }
+
+    // Invalid zero_time and creation_time formats (missing timezone, date-only, empty, garbage)
+    for (const char* time_field : {"zero_time", "creation_time"}) {
+        for (const char* bad_time : {"", "not-a-timestamp", "2026-12-22", "2026-12-22T12:00:00", "2026-13-01T00:00:00Z"}) {
+            auto metadata = osi3::MCAPTraceFileWriter::PrepareRequiredFileMetadata();
+            metadata.metadata[time_field] = bad_time;
+            EXPECT_FALSE(writer_.AddFileMetadata(metadata)) << time_field << "=" << bad_time;
+        }
+    }
+
+    // Rejected calls must not consume the slot; a subsequent valid record must succeed.
+    auto valid = osi3::MCAPTraceFileWriter::PrepareRequiredFileMetadata();
+    valid.metadata["version"] = "3.9.0-alpha.2+build.7";
+    valid.metadata["zero_time"] = "2026-12-22T12:00:00.123+02:00";
+    valid.metadata["creation_time"] = "2026-12-22T12:00:00Z";
+    ASSERT_TRUE(writer_.AddFileMetadata(valid));
+    writer_.Close();
+
+    const auto written = ReadOsiTraceMetadata(test_file_);
+    ASSERT_FALSE(written.empty());
+    EXPECT_EQ(written.at("version"), "3.9.0");
+    EXPECT_EQ(written.at("zero_time"), "2026-12-22T12:00:00.123+02:00");
+    EXPECT_EQ(written.at("creation_time"), "2026-12-22T12:00:00Z");
+}
+
+TEST_F(MCAPTraceFileWriterTest, AddChannelRejectsMalformedMandatoryMetadataWithoutLeakingSchema) {
+    ASSERT_TRUE(writer_.Open(test_file_));
+
+    EXPECT_THROW(writer_.AddChannel("gt", osi3::GroundTruth::descriptor(), {{"net.asam.osi.trace.channel.osi_version", ""}}), std::invalid_argument);
+    EXPECT_THROW(writer_.AddChannel("gt", osi3::GroundTruth::descriptor(), {{"net.asam.osi.trace.channel.osi_version", "not-a-version"}}), std::invalid_argument);
+    EXPECT_THROW(writer_.AddChannel("gt", osi3::GroundTruth::descriptor(), {{"net.asam.osi.trace.channel.osi_version", "3.8.0-rc1"}}), std::invalid_argument);
+    EXPECT_THROW(writer_.AddChannel("gt", osi3::GroundTruth::descriptor(), {{"net.asam.osi.trace.channel.protobuf_version", "bad"}}), std::invalid_argument);
+    writer_.Close();
+
+    std::ifstream in(test_file_, std::ios::binary);
+    mcap::McapReader mcap_reader;
+    ASSERT_TRUE(mcap_reader.open(in).ok());
+    ASSERT_TRUE(mcap_reader.readSummary(mcap::ReadSummaryMethod::AllowFallbackScan).ok());
+    EXPECT_TRUE(mcap_reader.schemas().empty());
+    EXPECT_TRUE(mcap_reader.channels().empty());
+    mcap_reader.close();
+    in.close();
+}

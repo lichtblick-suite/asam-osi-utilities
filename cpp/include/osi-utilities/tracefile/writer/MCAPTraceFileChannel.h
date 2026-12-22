@@ -121,11 +121,13 @@ class MCAPTraceFileChannel {
      * ``net.asam.osi.trace.channel.osi_version`` in @p channel_metadata to declare the OSI
      * version of the channel's data; it defaults to the linked OSI library version.
      *
-     * @param topic Name of the channel/topic
-     * @param descriptor Protobuf descriptor for the OSI message type
+     * @param topic Name of the channel/topic (must not be empty)
+     * @param descriptor Protobuf descriptor for the OSI message type (must not be null)
      * @param channel_metadata Additional metadata for the channel (passed by value; OSI metadata is added in-place)
      * @return Channel ID for the newly created channel
-     * @throws std::runtime_error if topic already exists with a different message type
+     * @throws std::invalid_argument if topic is empty, descriptor is null, or mandatory OSI channel metadata fields
+     *         (``net.asam.osi.trace.channel.osi_version``, ``net.asam.osi.trace.channel.protobuf_version``) are malformed
+     * @throws std::runtime_error if topic already exists with a different message type or as a custom channel
      */
     uint16_t AddChannel(const std::string& topic, const google::protobuf::Descriptor* descriptor, std::unordered_map<std::string, std::string> channel_metadata = {});
 
