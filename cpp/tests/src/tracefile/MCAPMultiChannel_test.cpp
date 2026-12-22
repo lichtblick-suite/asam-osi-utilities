@@ -121,8 +121,7 @@ TEST_F(MCAPMultiChannelTest, ReadWithTimeFilter) {
 
     // Read with time filter: messages at timestamps 3-6 seconds (nanoseconds in MCAP)
     mcap::ReadMessageOptions options;
-    options.startTime = 3'000'000'000;  // 3 seconds in nanoseconds
-    options.endTime = 7'000'000'000;    // 7 seconds in nanoseconds (exclusive)
+    options.startingAt(3'000'000'000).endingBefore(7'000'000'000);  // [3s, 7s) in nanoseconds
     ASSERT_TRUE(reader_.Open(test_file_, options));
 
     int count = 0;

@@ -42,14 +42,14 @@
  *
  * Zstd supports levels 1-22 (https://facebook.github.io/zstd/):
  *
- *   - Level 1-3:   Fast compression, moderate ratio (mcap C++ default: 1 via CompressionLevel::Default)
+ *   - Level 1-3:   Fast compression, moderate ratio (mcap C++ default: 3 via CompressionLevel::Default)
  *   - Level 4-9:   Better ratio, still practical for interactive workloads
  *   - Level 10-18: High compression, suitable for batch/offline processing
  *   - Level 19:    Best *practical* level — highest ratio before extreme RAM usage
  *   - Level 20-22: Ultra — requires --ultra flag, exponential memory cost with diminishing returns
  *
  * The MCAP C++ library maps CompressionLevel enum to zstd levels:
- *   - Fastest → -5, Fast → -3, Default → 1, Slow → 5, Slowest → 19
+ *   - Fastest → -5, Fast → -3, Default → 3, Slow → 5, Slowest → 19
  *
  * For OSI archival this tool uses CompressionLevel::Slowest (= zstd level 19,
  * matching kHighZstdCompressionLevel).
@@ -126,7 +126,7 @@ constexpr uint64_t kMiBBytes = 1024ULL * 1024;
 const std::map<mcap::CompressionLevel, int> kLevelToZstdInt = {
     {mcap::CompressionLevel::Fastest, -5},
     {mcap::CompressionLevel::Fast, -3},
-    {mcap::CompressionLevel::Default, 1},
+    {mcap::CompressionLevel::Default, osi3::tracefile::config::kDefaultZstdCompressionLevel},
     {mcap::CompressionLevel::Slow, 5},
     {mcap::CompressionLevel::Slowest, osi3::tracefile::config::kHighZstdCompressionLevel},
 };
