@@ -1185,3 +1185,188 @@ class TestOsiTraceMetadataVersions:
             w.write_message(_sv_with_version(3, 6, 1, index=1))
         data = _read_osi_trace_metadata(path)
         assert data["version"] == "3.8.0"
+
+
+class TestMandatoryOsiMetadataValidation:
+    """Mandatory OSI file and channel metadata validation per OSI trace file spec (#55)."""
+
+    @pytest.mark.parametrize(
+        "missing_key",
+        ["version", "min_osi_version", "max_osi_version", "min_protobuf_version", "max_protobuf_version"],
+    )
+    def test_open_rejects_missing_required_file_metadata_keys(self, tmp_dir: Path, missing_key: str):
+        path = tmp_dir / f"missing_{missing_key}.mcap"
+        meta = prepare_required_file_metadata()
+        del meta[missing_key]
+        writer = MultiTraceWriter()
+        assert writer.open(path, meta) is False
+        assert not path.exists()
+
+    @pytest.mark.parametrize(
+        "bad_version",
+        ["", "not-a-version", "3.8", "3.8.0.1", "3.8.0foo", "v3.8.0", "03.8.0", " 3.8.0", "3.8.0-"],
+    )
+    def test_open_rejects_malformed_format_version(self, tmp_dir: Path, bad_version: str):
+        path = tmp_dir / "bad_format_version.mcap"
+        meta = prepare_required_file_metadata()
+        meta["version"] = bad_version
+        writer = MultiTraceWriter()
+        assert writer.open(path, meta) is False
+        assert not path.exists()
+
+    @pytest.mark.parametrize(
+        "field",
+        ["min_osi_version", "max_osi_version", "min_protobuf_version", "max_protobuf_version"],
+    )
+    @pytest.mark.parametrize("bad_version", ["", "bad", "3.8", "3.8.0-rc1", "03.8.0", "v3.8.0"])
+    def test_open_rejects_malformed_range_version_fields(self, tmp_dir: Path, field: str, bad_version: str):
+        path = tmp_dir / "bad_range_version.mcap"
+        meta = prepare_required_file_metadata()
+        meta[field] = bad_version
+        writer = MultiTraceWriter()
+        assert writer.open(path, meta) is False
+        assert not path.exists()
+
+    def test_open_rejects_inverted_version_ranges(self, tmp_dir: Path):
+        osi_inverted = prepare_required_file_metadata()
+        osi_inverted["min_osi_version"] = "3.10.0"
+        osi_inverted["max_osi_version"] = "3.9.0"
+        path1 = tmp_dir / "inverted_osi.mcap"
+        assert MultiTraceWriter().open(path1, osi_inverted) is False
+        assert not path1.exists()
+
+        pb_inverted = prepare_required_file_metadata()
+        pb_inverted["min_protobuf_version"] = "6.0.0"
+        pb_inverted["max_protobuf_version"] = "5.29.3"
+        path2 = tmp_dir / "inverted_pb.mcap"
+        assert MultiTraceWriter().open(path2, pb_inverted) is False
+        assert not path2.exists()
+
+    @pytest.mark.parametrize("time_field", ["zero_time", "creation_time"])
+    @pytest.mark.parametrize(
+        "bad_time",
+        ["", "not-a-timestamp", "2026-12-22", "2026-12-22T12:00:00", "2026-13-01T00:00:00Z"],
+    )
+    def test_open_rejects_malformed_timestamps(self, tmp_dir: Path, time_field: str, bad_time: str):
+        path = tmp_dir / "bad_timestamp.mcap"
+        meta = prepare_required_file_metadata()
+        meta[time_field] = bad_time
+        assert MultiTraceWriter().open(path, meta) is False
+        assert not path.exists()
+
+    def test_open_accepts_valid_timestamps_and_prerelease_format_version(self, tmp_dir: Path):
+        path = tmp_dir / "valid_meta.mcap"
+        meta = prepare_required_file_metadata()
+        meta["version"] = "3.9.0-alpha.2+build.7"
+        meta["zero_time"] = "2026-12-22T12:00:00.123+02:00"
+        meta["creation_time"] = "2026-12-22T12:00:00Z"
+        with MultiTraceWriter() as w:
+            assert w.open(path, meta) is True
+            assert w.write_message(_sv_with_version(3, 6, 1, index=1))
+        data = _read_osi_trace_metadata(path)
+        assert data["version"] == "3.9.0"
+        assert data["zero_time"] == "2026-12-22T12:00:00.123+02:00"
+        assert data["creation_time"] == "2026-12-22T12:00:00Z"
+
+    def test_open_rejects_non_string_file_metadata(self, tmp_dir: Path):
+        path = tmp_dir / "non_str_meta.mcap"
+        meta = prepare_required_file_metadata()
+        meta["description"] = 123  # type: ignore[assignment]
+        assert MultiTraceWriter().open(path, meta) is False
+        assert not path.exists()
+
+    def test_add_file_metadata_validates_and_prevents_duplicate_osi_trace_record(self, tmp_dir: Path):
+        path = tmp_dir / "explicit_via_add_file_metadata.mcap"
+        with MultiTraceWriter() as w:
+            assert w.open(path) is True
+            bad = prepare_required_file_metadata()
+            bad["min_osi_version"] = "bad"
+            assert w.add_file_metadata("net.asam.osi.trace", bad) is False
+
+            good = prepare_required_file_metadata()
+            good["description"] = "explicit-record"
+            assert w.add_file_metadata("net.asam.osi.trace", good) is True
+            # Second explicit net.asam.osi.trace must be rejected
+            assert w.add_file_metadata("net.asam.osi.trace", good) is False
+            # Non-string custom metadata is also rejected
+            assert w.add_file_metadata("custom.bad", {"k": 1}) is False  # type: ignore[dict-item]
+            assert w.write_message(_make_ground_truth(1))
+
+        # Exactly one net.asam.osi.trace record written
+        data = _read_osi_trace_metadata(path)
+        assert data["description"] == "explicit-record"
+
+        # When explicit metadata was passed to open(), add_file_metadata("net.asam.osi.trace", ...) is rejected
+        path2 = tmp_dir / "dup_after_open.mcap"
+        with MultiTraceWriter() as w:
+            assert w.open(path2, prepare_required_file_metadata()) is True
+            assert w.add_file_metadata("net.asam.osi.trace", prepare_required_file_metadata()) is False
+
+    @pytest.mark.parametrize("bad_version", ["", "not-a-version", "3.8", "3.8.0-rc1", "03.8.0", "v3.8.0"])
+    def test_add_channel_rejects_malformed_mandatory_metadata_without_leaking_schema(
+        self, tmp_dir: Path, bad_version: str
+    ):
+        from mcap.reader import make_reader
+
+        path = tmp_dir / "bad_ch_meta.mcap"
+        with MultiTraceWriter() as w:
+            assert w.open(path) is True
+            with pytest.raises(ValueError, match="osi_version"):
+                w.add_channel("gt", GroundTruth, {"net.asam.osi.trace.channel.osi_version": bad_version})
+            with pytest.raises(ValueError, match="protobuf_version"):
+                w.add_channel("gt", GroundTruth, {"net.asam.osi.trace.channel.protobuf_version": bad_version})
+            assert w._schema_cache == {}
+
+        with open(path, "rb") as f:
+            summary = make_reader(f).get_summary()
+        assert summary is not None
+        assert len(summary.schemas) == 0
+        assert len(summary.channels) == 0
+
+    def test_add_channel_rejects_empty_topic_and_non_str_metadata(self, tmp_dir: Path):
+        path = tmp_dir / "bad_ch_args.mcap"
+        with MultiTraceWriter() as w:
+            assert w.open(path) is True
+            with pytest.raises(ValueError, match="Topic"):
+                w.add_channel("", GroundTruth)
+            with pytest.raises(TypeError, match="channel metadata"):
+                w.add_channel("gt", GroundTruth, {"k": 123})  # type: ignore[dict-item]
+
+    def test_mcap_channel_rejects_malformed_mandatory_metadata_without_leaking_schema(self, tmp_dir: Path):
+        from mcap.reader import make_reader
+
+        path = tmp_dir / "bad_mcap_channel.mcap"
+        with open(path, "wb") as f:
+            raw = McapRawWriter(f)
+            raw.start()
+            ch = MCAPChannel(raw)
+            with pytest.raises(ValueError, match="Topic"):
+                ch.add_channel("", GroundTruth)
+            with pytest.raises(TypeError, match="channel metadata"):
+                ch.add_channel("gt", GroundTruth, {"k": 123})  # type: ignore[dict-item]
+            with pytest.raises(ValueError, match="osi_version"):
+                ch.add_channel("gt", GroundTruth, {"net.asam.osi.trace.channel.osi_version": "bad"})
+            with pytest.raises(ValueError, match="protobuf_version"):
+                ch.add_channel("gt", GroundTruth, {"net.asam.osi.trace.channel.protobuf_version": "3.21"})
+            raw.finish()
+
+        with open(path, "rb") as f:
+            summary = make_reader(f).get_summary()
+        assert summary is not None
+        assert len(summary.schemas) == 0
+        assert len(summary.channels) == 0
+
+    def test_add_channel_requires_osi_version_when_osi3_unavailable(
+        self, tmp_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        from osi_utilities.tracefile import _osi_version
+
+        monkeypatch.setattr(_osi_version, "get_osi_library_version", lambda: None)
+        path = tmp_dir / "no_osi3.mcap"
+        with MultiTraceWriter() as w:
+            assert w.open(path) is True
+            with pytest.raises(ValueError, match="Missing required OSI channel metadata"):
+                w.add_channel("gt", GroundTruth)
+            # Succeeds when caller explicitly supplies a valid osi_version
+            ch_id = w.add_channel("gt", GroundTruth, {"net.asam.osi.trace.channel.osi_version": "3.8.0"})
+            assert ch_id > 0

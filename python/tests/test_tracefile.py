@@ -976,7 +976,7 @@ class TestReaderDoubleOpenGuard:
     def test_multi_reader_double_open_returns_false(self, tmp_path: Path):
         path = tmp_path / "trace.mcap"
         writer = MultiTraceWriter()
-        assert writer.open(path, {"version": "1.0.0"})
+        assert writer.open(path)
         writer.add_channel("gt", GroundTruth, {})
         writer.write_message(_make_ground_truth(), "gt")
         writer.close()

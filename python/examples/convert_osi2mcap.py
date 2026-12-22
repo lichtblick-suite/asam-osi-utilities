@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 from osi_utilities import MessageType, MultiTraceWriter, SingleTraceReader
+from osi_utilities.tracefile import prepare_required_file_metadata
 
 VALID_TYPES = {
     "GroundTruth": MessageType.GROUND_TRUTH,
@@ -73,7 +74,8 @@ def main() -> int:
         return 1
 
     writer = MultiTraceWriter()
-    metadata = {"description": f"Converted from {input_path.name}"}
+    metadata = prepare_required_file_metadata()
+    metadata["description"] = f"Converted from {input_path.name}"
     writer_kwargs: dict[str, object] = {}
     if args.compression is not None:
         writer_kwargs["compression"] = args.compression

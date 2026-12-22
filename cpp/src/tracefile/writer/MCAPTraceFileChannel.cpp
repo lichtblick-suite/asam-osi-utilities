@@ -115,6 +115,18 @@ void MCAPTraceFileChannel::CheckMessageOsiVersion(ChannelInfo& channel, const go
 
 auto MCAPTraceFileChannel::AddChannel(const std::string& topic, const google::protobuf::Descriptor* descriptor,
                                       std::unordered_map<std::string, std::string> channel_metadata) -> uint16_t {
+    if (topic.empty()) {
+        throw std::invalid_argument("Topic must not be empty");
+    }
+    if (descriptor == nullptr) {
+        throw std::invalid_argument("Message descriptor must not be null");
+    }
+
+    // Add OSI-required channel metadata defaults and validate mandatory fields before
+    // mutating the underlying MCAP writer or schema cache.
+    mcap_utils::AddOsiChannelMetadata(channel_metadata);
+    mcap_utils::ValidateOsiChannelMetadata(channel_metadata);
+
     // Check if the schema for this descriptor's full name already exists
     const auto& schema_name = descriptor->full_name();
     auto it_schema = schemas_.find(schema_name);
@@ -144,9 +156,7 @@ auto MCAPTraceFileChannel::AddChannel(const std::string& topic, const google::pr
         path_schema = it_schema->second;
     }
 
-    // add OSI-required channel metadata
-    mcap_utils::AddOsiChannelMetadata(channel_metadata);
-    const auto osi_version = mcap_utils::ParseOsiVersion(channel_metadata[mcap_utils::kChannelOsiVersionKey]);
+    const auto osi_version = mcap_utils::ParseStrictVersion(channel_metadata[mcap_utils::kChannelOsiVersionKey]);
 
     // add the channel to the writer/mcap file
     mcap::Channel channel(topic, "protobuf", path_schema.id, channel_metadata);

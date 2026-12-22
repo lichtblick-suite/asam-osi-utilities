@@ -77,13 +77,15 @@ class MCAPTraceFileWriter final : public osi3::TraceFileWriter {
     /**
      * @brief Adds metadata for the trace file
      *
-     * A ``net.asam.osi.trace`` record is buffered and written at Close(): its
-     * ``min/max_osi_version`` are then set to the range of the channels' OSI versions
-     * (``net.asam.osi.trace.channel.osi_version``) so the file range always covers every channel.
+     * A ``net.asam.osi.trace`` record is validated against the OSI trace file specification
+     * (mandatory ``version``, ``min_osi_version``, ``max_osi_version``, ``min_protobuf_version``,
+     * ``max_protobuf_version`` format/ordering, plus ``zero_time``/``creation_time`` XSD
+     * ``dateTimeStamp`` format when present) and buffered until Close(), where
+     * ``min/max_osi_version`` are updated to span the registered OSI channels' versions.
      * All other records are written immediately.
      *
      * @param metadata MCAP metadata object
-     * @return true if successful, false otherwise
+     * @return true if successful, false if validation fails or writing fails
      */
     bool AddFileMetadata(const mcap::Metadata& metadata);
 
@@ -111,10 +113,12 @@ class MCAPTraceFileWriter final : public osi3::TraceFileWriter {
 
     /**
      * @brief Adds a new channel to the MCAP file
-     * @param topic Name of the channel/topic
-     * @param descriptor Protobuf descriptor for the message type
+     * @param topic Name of the channel/topic (must not be empty)
+     * @param descriptor Protobuf descriptor for the message type (must not be null)
      * @param channel_metadata Additional metadata for the channel (passed by value; OSI metadata is added in-place)
      * @return Channel ID for the newly created channel
+     * @throws std::invalid_argument if topic is empty, descriptor is null, or mandatory OSI channel metadata fields are malformed
+     * @throws std::runtime_error if topic already exists with a different message type or as a custom channel
      */
     uint16_t AddChannel(const std::string& topic, const google::protobuf::Descriptor* descriptor, std::unordered_map<std::string, std::string> channel_metadata = {});
 

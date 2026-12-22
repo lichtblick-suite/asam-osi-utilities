@@ -14,7 +14,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO
 
-import google.protobuf
 from google.protobuf.message import EncodeError, Message
 from mcap.exceptions import McapError
 from mcap.well_known import MessageEncoding
@@ -27,12 +26,11 @@ from osi_utilities.tracefile._config import (
     MAX_CHUNK_SIZE,
     MIN_CHUNK_SIZE,
     OSI_CHANNEL_OSI_VERSION_KEY,
+    OSI_CHANNEL_PROTOBUF_VERSION_KEY,
     OSI_CHANNEL_RECOMMENDED_METADATA_KEYS,
-    OSI_CHANNEL_REQUIRED_METADATA_KEYS,
     OSI_TRACE_FILE_SPEC_VERSION,
     OSI_TRACE_METADATA_NAME,
     OSI_TRACE_RECOMMENDED_METADATA_KEYS,
-    OSI_TRACE_REQUIRED_METADATA_KEYS,
 )
 from osi_utilities.tracefile._mcap_utils import (
     build_file_descriptor_set,
@@ -44,7 +42,11 @@ from osi_utilities.tracefile._osi_version import (
     format_osi_version,
     get_message_osi_version,
     get_osi_library_version,
+    get_protobuf_version_string,
     normalize_osi_version_string,
+    validate_osi_channel_metadata,
+    validate_osi_file_metadata,
+    validate_string_metadata,
 )
 from osi_utilities.tracefile.writers.base import TraceWriter
 
@@ -73,32 +75,27 @@ def prepare_required_file_metadata() -> dict[str, str]:
     :meth:`~osi_utilities.tracefile.MCAPChannel.fill_osi_version_range`.
     """
     osi_version = get_osi_library_version() or ""
+    protobuf_version = get_protobuf_version_string()
     return {
         "version": normalize_osi_version_string(OSI_TRACE_FILE_SPEC_VERSION),
         "min_osi_version": osi_version,
         "max_osi_version": osi_version,
-        "min_protobuf_version": google.protobuf.__version__,
-        "max_protobuf_version": google.protobuf.__version__,
+        "min_protobuf_version": protobuf_version,
+        "max_protobuf_version": protobuf_version,
         "creation_time": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
 
 
-def _validate_file_metadata(metadata: dict[str, str]) -> None:
-    """Validate net.asam.osi.trace metadata completeness."""
-    missing_required = OSI_TRACE_REQUIRED_METADATA_KEYS - metadata.keys()
-    missing_recommended = OSI_TRACE_RECOMMENDED_METADATA_KEYS - metadata.keys()
-    if missing_required:
-        logger.warning("Missing required 'net.asam.osi.trace' metadata: %s", ", ".join(missing_required))
+def _log_missing_recommended_file_metadata(metadata: dict[str, str]) -> None:
+    """Log missing recommended net.asam.osi.trace metadata keys."""
+    missing_recommended = sorted(OSI_TRACE_RECOMMENDED_METADATA_KEYS - metadata.keys())
     if missing_recommended:
         logger.info("Missing recommended 'net.asam.osi.trace' metadata: %s", ", ".join(missing_recommended))
 
 
-def _validate_channel_metadata(metadata: dict[str, str]) -> None:
-    """Validate net.asam.osi.trace.channel metadata completeness."""
-    missing_required = OSI_CHANNEL_REQUIRED_METADATA_KEYS - metadata.keys()
-    missing_recommended = OSI_CHANNEL_RECOMMENDED_METADATA_KEYS - metadata.keys()
-    if missing_required:
-        logger.warning("Missing required channel metadata: %s", ", ".join(missing_required))
+def _log_missing_recommended_channel_metadata(metadata: dict[str, str]) -> None:
+    """Log missing recommended net.asam.osi.trace.channel metadata keys."""
+    missing_recommended = sorted(OSI_CHANNEL_RECOMMENDED_METADATA_KEYS - metadata.keys())
     if missing_recommended:
         logger.info("Missing recommended channel metadata: %s", ", ".join(missing_recommended))
 
@@ -179,6 +176,16 @@ class MultiTraceWriter(TraceWriter):
             )
             return False
 
+        if metadata is not None:
+            try:
+                file_metadata = validate_osi_file_metadata(metadata)
+            except (TypeError, ValueError) as exc:
+                logger.error("Invalid '%s' metadata: %s", OSI_TRACE_METADATA_NAME, exc)
+                return False
+        else:
+            file_metadata = prepare_required_file_metadata()
+        _log_missing_recommended_file_metadata(file_metadata)
+
         try:
             self._file = open(path, "wb")  # noqa: SIM115
             writer_kwargs: dict[str, object] = {"chunk_size": effective_chunk_size}
@@ -188,18 +195,10 @@ class MultiTraceWriter(TraceWriter):
             self._mcap_writer.start(library="osi-utilities-python")
             self._path = path
 
-            file_metadata = metadata if metadata is not None else prepare_required_file_metadata()
-            _validate_file_metadata(file_metadata)
             # Defer writing the net.asam.osi.trace record until close(): min/max_osi_version
             # are filled from the OSI versions of all channels.
-            self._pending_file_metadata = dict(file_metadata)
+            self._pending_file_metadata = file_metadata
             self._explicit_file_metadata = metadata is not None
-            # "version" is the OSI trace-file format version and must be major.minor.patch;
-            # normalize any caller-supplied pre-release/build suffix (e.g. "3.8.0-rc1" -> "3.8.0").
-            if self._pending_file_metadata.get("version"):
-                self._pending_file_metadata["version"] = normalize_osi_version_string(
-                    self._pending_file_metadata["version"]
-                )
             self._osi_channels.clear()
             self._custom_channels.clear()
             self._custom_schema_cache.clear()
@@ -233,20 +232,24 @@ class MultiTraceWriter(TraceWriter):
             The channel ID.
 
         Raises:
+            ValueError: If *topic* is empty or mandatory OSI channel metadata fields are
+                missing or malformed.
+            TypeError: If *metadata* is not a ``dict[str, str]``.
             RuntimeError: If writer is not open or topic already exists.
         """
         if self._mcap_writer is None:
             raise RuntimeError("Writer is not open")
+        if not topic:
+            raise ValueError("Topic must not be empty")
         if topic in self._active_channels:
             raise RuntimeError(f"Channel with topic '{topic}' already exists")
 
-        channel_meta = dict(metadata) if metadata is not None else {}
+        channel_meta = validate_string_metadata(metadata, "channel metadata") if metadata is not None else {}
         ChannelOsiVersions.apply_default_label(channel_meta)
-        _validate_channel_metadata(channel_meta)
-
-        # Auto-fill protobuf version if not set
-        if "net.asam.osi.trace.channel.protobuf_version" not in channel_meta:
-            channel_meta["net.asam.osi.trace.channel.protobuf_version"] = google.protobuf.__version__
+        if OSI_CHANNEL_PROTOBUF_VERSION_KEY not in channel_meta:
+            channel_meta[OSI_CHANNEL_PROTOBUF_VERSION_KEY] = get_protobuf_version_string()
+        validate_osi_channel_metadata(channel_meta)
+        _log_missing_recommended_channel_metadata(channel_meta)
 
         schema_name = f"osi3.{message_class.DESCRIPTOR.name}"
 
@@ -361,18 +364,41 @@ class MultiTraceWriter(TraceWriter):
         self._pending_file_metadata = None
 
     def add_file_metadata(self, name: str, data: dict[str, str]) -> bool:
-        """Add additional file-level metadata.
+        """Add file-level metadata.
+
+        When *name* is ``"net.asam.osi.trace"``, the record is validated against the OSI
+        trace file specification and buffered for writing at :meth:`close` (unless explicit
+        ``net.asam.osi.trace`` metadata was already supplied, in which case ``False`` is
+        returned).
 
         Args:
             name: Metadata entry name.
             data: Key-value metadata pairs.
 
         Returns:
-            True on success.
+            True on success, False if the writer is not open or validation fails.
         """
         if self._mcap_writer is None:
             return False
-        self._mcap_writer.add_metadata(name=name, data=data)
+        if name == OSI_TRACE_METADATA_NAME:
+            if self._explicit_file_metadata:
+                logger.error("Cannot add '%s' metadata record, it was already added", OSI_TRACE_METADATA_NAME)
+                return False
+            try:
+                validated = validate_osi_file_metadata(data)
+            except (TypeError, ValueError) as exc:
+                logger.error("Invalid '%s' metadata: %s", OSI_TRACE_METADATA_NAME, exc)
+                return False
+            _log_missing_recommended_file_metadata(validated)
+            self._pending_file_metadata = validated
+            self._explicit_file_metadata = True
+            return True
+        try:
+            validated = validate_string_metadata(data, "file metadata")
+        except TypeError as exc:
+            logger.error("Invalid file metadata '%s': %s", name, exc)
+            return False
+        self._mcap_writer.add_metadata(name=name, data=validated)
         return True
 
     def close(self) -> None:

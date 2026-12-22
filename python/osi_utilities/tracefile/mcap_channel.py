@@ -7,19 +7,24 @@ from __future__ import annotations
 
 import logging
 
-import google.protobuf
 from google.protobuf.message import EncodeError, Message
 from mcap.exceptions import McapError
 from mcap.well_known import MessageEncoding
 from mcap.writer import Writer as McapRawWriter
 
 from osi_utilities.timestamp import timestamp_to_nanoseconds
+from osi_utilities.tracefile._config import OSI_CHANNEL_PROTOBUF_VERSION_KEY
 from osi_utilities.tracefile._mcap_utils import (
     build_file_descriptor_set,
     validate_custom_channel_args,
     validate_custom_message_args,
 )
-from osi_utilities.tracefile._osi_version import ChannelOsiVersions
+from osi_utilities.tracefile._osi_version import (
+    ChannelOsiVersions,
+    get_protobuf_version_string,
+    validate_osi_channel_metadata,
+    validate_string_metadata,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -71,9 +76,23 @@ class MCAPChannel:
 
         Returns:
             The channel ID.
+
+        Raises:
+            ValueError: If *topic* is empty or mandatory OSI channel metadata fields are
+                missing or malformed.
+            TypeError: If *metadata* is not a ``dict[str, str]``.
+            RuntimeError: If *topic* is already registered on this helper.
         """
+        if not topic:
+            raise ValueError("Topic must not be empty")
         if topic in self._channels:
             raise RuntimeError(f"Channel '{topic}' already registered")
+
+        channel_meta = validate_string_metadata(metadata, "channel metadata") if metadata is not None else {}
+        ChannelOsiVersions.apply_default_label(channel_meta)
+        if OSI_CHANNEL_PROTOBUF_VERSION_KEY not in channel_meta:
+            channel_meta[OSI_CHANNEL_PROTOBUF_VERSION_KEY] = get_protobuf_version_string()
+        validate_osi_channel_metadata(channel_meta)
 
         schema_name = f"osi3.{message_class.DESCRIPTOR.name}"
         if schema_name not in self._schema_cache:
@@ -84,11 +103,6 @@ class MCAPChannel:
                 data=fds.SerializeToString(),
             )
             self._schema_cache[schema_name] = schema_id
-
-        channel_meta = dict(metadata) if metadata else {}
-        ChannelOsiVersions.apply_default_label(channel_meta)
-        if "net.asam.osi.trace.channel.protobuf_version" not in channel_meta:
-            channel_meta["net.asam.osi.trace.channel.protobuf_version"] = google.protobuf.__version__
 
         channel_id = self._mcap_writer.register_channel(
             topic=topic,

@@ -537,3 +537,29 @@ TEST_F(MCAPTraceFileChannelTest, MixedOSIAndCustomChannelsPreservesOsiVersionRan
     EXPECT_FALSE(reader.ReadMessage().has_value());
     reader.Close();
 }
+
+TEST_F(MCAPTraceFileChannelTest, AddChannelRejectsMalformedMandatoryMetadataWithoutLeakingSchema) {
+    OpenWriter();
+
+    osi3::MCAPTraceFileChannel osi_channel(mcap_writer_);
+    EXPECT_THROW(osi_channel.AddChannel("", osi3::GroundTruth::descriptor()), std::invalid_argument);
+    EXPECT_THROW(osi_channel.AddChannel("osi/gt", nullptr), std::invalid_argument);
+
+    for (const char* bad_version : {"", "not-a-version", "3.8", "3.8.0-rc1", "03.8.0", "v3.8.0", "4294967296.0.0"}) {
+        EXPECT_THROW(osi_channel.AddChannel("osi/gt", osi3::GroundTruth::descriptor(), {{"net.asam.osi.trace.channel.osi_version", bad_version}}), std::invalid_argument)
+            << "osi_version=" << bad_version;
+        EXPECT_THROW(osi_channel.AddChannel("osi/gt", osi3::GroundTruth::descriptor(), {{"net.asam.osi.trace.channel.protobuf_version", bad_version}}), std::invalid_argument)
+            << "protobuf_version=" << bad_version;
+    }
+
+    CloseWriter();
+
+    std::ifstream in(test_file_, std::ios::binary);
+    mcap::McapReader mcap_reader;
+    ASSERT_TRUE(mcap_reader.open(in).ok());
+    ASSERT_TRUE(mcap_reader.readSummary(mcap::ReadSummaryMethod::AllowFallbackScan).ok());
+    EXPECT_TRUE(mcap_reader.schemas().empty());
+    EXPECT_TRUE(mcap_reader.channels().empty());
+    mcap_reader.close();
+    in.close();
+}

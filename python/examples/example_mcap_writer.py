@@ -15,7 +15,12 @@ from osi3.osi_sensorview_pb2 import SensorView
 
 from osi_utilities import MultiTraceWriter
 from osi_utilities.timestamp import timestamp_to_nanoseconds
-from osi_utilities.tracefile import DEFAULT_CHUNK_SIZE, MAX_CHUNK_SIZE, MIN_CHUNK_SIZE
+from osi_utilities.tracefile import (
+    DEFAULT_CHUNK_SIZE,
+    MAX_CHUNK_SIZE,
+    MIN_CHUNK_SIZE,
+    prepare_required_file_metadata,
+)
 
 
 def _generate_osi_filename(description: str, extension: str, frame_count: int = 10) -> str:
@@ -47,9 +52,8 @@ def main() -> int:
         f" (range: {MIN_CHUNK_SIZE // (1024 * 1024)}-{MAX_CHUNK_SIZE // (1024 * 1024)} MiB)"
     )
 
-    metadata = {
-        "description": "Example MCAP trace file created with the ASAM OSI utilities Python SDK.",
-    }
+    metadata = prepare_required_file_metadata()
+    metadata["description"] = "Example MCAP trace file created with the ASAM OSI utilities Python SDK."
 
     writer = MultiTraceWriter()
     if not writer.open(trace_file_path, metadata=metadata):
