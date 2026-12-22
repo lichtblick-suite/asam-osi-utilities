@@ -123,7 +123,7 @@ def open_channel(channel_spec: ChannelSpecification) -> ChannelReader:
     - ``SINGLE_CHANNEL`` (``.osi``): opens the file as one logical channel.
       If ``message_type`` is missing, it is auto-detected from the filename when possible.
     - ``MULTI_CHANNEL`` (``.mcap``): resolves exactly one topic
-      (explicit ``channel_spec.topic`` or the first available topic), validates
+      (explicit ``channel_spec.topic`` or the first OSI-compatible topic), validates
       optional ``channel_spec.message_type``, and narrows the underlying reader
       to that topic.
 
@@ -172,12 +172,21 @@ def open_channel(channel_spec: ChannelSpecification) -> ChannelReader:
             if not available_topics:
                 raise ValueError(f"No topics found in MCAP file '{channel_spec.path}'.")
 
-            topic = channel_spec.topic or available_topics[0]
-            if topic not in available_topics:
-                raise ValueError(
-                    f"Topic '{topic}' not found in MCAP file '{channel_spec.path}'. "
-                    f"Available topics: {available_topics}"
-                )
+            if channel_spec.topic:
+                topic = channel_spec.topic
+                if topic not in available_topics:
+                    raise ValueError(
+                        f"Topic '{topic}' not found in MCAP file '{channel_spec.path}'. "
+                        f"Available topics: {available_topics}"
+                    )
+            else:
+                osi_specs = reader.list_channel_specifications()
+                if not osi_specs or osi_specs[0].topic is None:
+                    raise ValueError(
+                        f"No OSI-compatible channels found in MCAP file '{channel_spec.path}'. "
+                        f"Available topics: {available_topics}"
+                    )
+                topic = osi_specs[0].topic
 
             detected_channel_spec = reader.get_channel_specification(topic)
             detected_message_type = detected_channel_spec.message_type if detected_channel_spec is not None else None

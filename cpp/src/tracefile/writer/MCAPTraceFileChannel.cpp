@@ -22,7 +22,7 @@
 
 namespace osi3 {
 
-MCAPTraceFileChannel::MCAPTraceFileChannel(mcap::McapWriter& writer) : mcap_writer_(writer) {}
+MCAPTraceFileChannel::MCAPTraceFileChannel(mcap::McapWriter& writer) : mcap_writer_(&writer) {}
 
 auto MCAPTraceFileChannel::WriteMessage(const google::protobuf::Message& message, const std::string& topic) -> bool {
     if (topic.empty()) {
@@ -39,6 +39,9 @@ auto MCAPTraceFileChannel::WriteMessage(const google::protobuf::Message& message
         }
         AddChannel(topic, message.GetDescriptor(), std::move(channel_metadata));
         channel = channels_.find(topic);
+    } else if (!channel->second.is_osi) {
+        std::cerr << "ERROR: cannot write OSI message, topic '" << topic << "' is registered as a custom channel\n";
+        return false;
     }
 
     uint64_t log_time = 0;
@@ -61,6 +64,10 @@ auto MCAPTraceFileChannel::WriteMessage(const T& top_level_message, const std::s
     const auto channel = channels_.find(topic);
     if (channel == channels_.end()) {
         std::cerr << "ERROR: cannot write message, topic " << topic << " not found\n";
+        return false;
+    }
+    if (!channel->second.is_osi) {
+        std::cerr << "ERROR: cannot write OSI message, topic '" << topic << "' is registered as a custom channel\n";
         return false;
     }
 
@@ -87,7 +94,7 @@ auto MCAPTraceFileChannel::WriteToChannel(ChannelInfo& channel, const google::pr
     msg.publishTime = msg.logTime;
     msg.data = reinterpret_cast<const std::byte*>(serialize_buffer_.data());
     msg.dataSize = serialize_buffer_.size();
-    if (const auto status = mcap_writer_.write(msg); status.code != mcap::StatusCode::Success) {
+    if (const auto status = mcap_writer_->write(msg); status.code != mcap::StatusCode::Success) {
         std::cerr << "ERROR: Failed to write message " << status.message;
         return false;
     }
@@ -114,6 +121,9 @@ auto MCAPTraceFileChannel::AddChannel(const std::string& topic, const google::pr
 
     // Check if topic already exists
     if (auto it_topic = channels_.find(topic); it_topic != channels_.end()) {
+        if (!it_topic->second.is_osi) {
+            throw std::runtime_error("Topic '" + topic + "' already exists as a custom channel");
+        }
         // verify the existing topic uses the same schema
         if (it_topic->second.schema_name == schema_name) {
             std::cout << "WARNING: Topic already exists with the same message type, returning original channel id\n";
@@ -127,7 +137,7 @@ auto MCAPTraceFileChannel::AddChannel(const std::string& topic, const google::pr
     if (it_schema == schemas_.end()) {
         // Schema doesn't exist, create a new one
         path_schema = mcap::Schema(schema_name, "protobuf", mcap_utils::CreateSerializedFileDescriptorSet(descriptor));
-        mcap_writer_.addSchema(path_schema);
+        mcap_writer_->addSchema(path_schema);
         schemas_.emplace(schema_name, path_schema);
     } else {
         // Schema already exists, use the existing one
@@ -140,11 +150,87 @@ auto MCAPTraceFileChannel::AddChannel(const std::string& topic, const google::pr
 
     // add the channel to the writer/mcap file
     mcap::Channel channel(topic, "protobuf", path_schema.id, channel_metadata);
-    mcap_writer_.addChannel(channel);
+    mcap_writer_->addChannel(channel);
 
-    channels_[topic] = ChannelInfo{channel.id, std::string(schema_name), osi_version};
+    channels_[topic] = ChannelInfo{channel.id, std::string(schema_name), osi_version, false, true};
 
     return channel.id;
+}
+
+auto MCAPTraceFileChannel::AddCustomChannel(const std::string& topic, const std::string& message_encoding, const std::string& schema_name, const std::string& schema_encoding,
+                                            const std::string& schema_data, const std::unordered_map<std::string, std::string>& channel_metadata) -> uint16_t {
+    if (topic.empty()) {
+        throw std::invalid_argument("Topic must not be empty");
+    }
+    if (message_encoding.empty()) {
+        throw std::invalid_argument("Message encoding must not be empty");
+    }
+    if (schema_name.empty() && (!schema_encoding.empty() || !schema_data.empty())) {
+        throw std::invalid_argument("Schema name must not be empty when schema encoding or schema data is provided");
+    }
+    if (schema_encoding.empty() && !schema_data.empty()) {
+        throw std::invalid_argument("Schema encoding must not be empty when schema data is provided");
+    }
+    if (channels_.find(topic) != channels_.end()) {
+        throw std::runtime_error("Topic '" + topic + "' already exists");
+    }
+
+    mcap::SchemaId schema_id = 0;
+    if (!schema_name.empty()) {
+        auto key = std::make_tuple(schema_name, schema_encoding, schema_data);
+        if (const auto it_schema = custom_schemas_.find(key); it_schema != custom_schemas_.end()) {
+            schema_id = it_schema->second;
+        } else {
+            mcap::Schema custom_schema(schema_name, schema_encoding, schema_data);
+            mcap_writer_->addSchema(custom_schema);
+            schema_id = custom_schema.id;
+            custom_schemas_.emplace(std::move(key), schema_id);
+        }
+    }
+
+    mcap::Channel channel(topic, message_encoding, schema_id, channel_metadata);
+    mcap_writer_->addChannel(channel);
+
+    channels_[topic] = ChannelInfo{channel.id, schema_name, std::nullopt, false, false};
+
+    return channel.id;
+}
+
+auto MCAPTraceFileChannel::WriteCustomMessage(const std::string& topic, const std::byte* data, size_t data_size, mcap::Timestamp log_time,
+                                              std::optional<mcap::Timestamp> publish_time, uint32_t sequence) -> bool {
+    if (topic.empty()) {
+        std::cerr << "ERROR: cannot write custom message, topic is empty\n";
+        return false;
+    }
+    if (data == nullptr && data_size > 0) {
+        std::cerr << "ERROR: cannot write custom message, data pointer is null with non-zero size\n";
+        return false;
+    }
+
+    const auto it = channels_.find(topic);
+    if (it == channels_.end()) {
+        std::cerr << "ERROR: cannot write custom message, topic '" << topic << "' not found\n";
+        return false;
+    }
+    if (it->second.is_osi) {
+        std::cerr << "ERROR: cannot write custom message, topic '" << topic << "' is registered as an OSI channel\n";
+        return false;
+    }
+
+    static constexpr std::byte kEmptyPayload{};
+    mcap::Message msg{};
+    msg.channelId = it->second.id;
+    msg.sequence = sequence;
+    msg.logTime = log_time;
+    msg.publishTime = publish_time.value_or(log_time);
+    msg.data = data != nullptr ? data : &kEmptyPayload;
+    msg.dataSize = data_size;
+
+    if (const auto status = mcap_writer_->write(msg); status.code != mcap::StatusCode::Success) {
+        std::cerr << "ERROR: Failed to write custom message: " << status.message << '\n';
+        return false;
+    }
+    return true;
 }
 
 void MCAPTraceFileChannel::FillOsiVersionRange(mcap::Metadata& metadata) const {
@@ -169,7 +255,13 @@ void MCAPTraceFileChannel::FillOsiVersionRange(mcap::Metadata& metadata) const {
 
 void MCAPTraceFileChannel::Reset() {
     schemas_.clear();
+    custom_schemas_.clear();
     channels_.clear();
+}
+
+void MCAPTraceFileChannel::Reset(mcap::McapWriter& writer) {
+    Reset();
+    mcap_writer_ = &writer;
 }
 
 auto MCAPTraceFileChannel::PrepareRequiredFileMetadata() -> mcap::Metadata { return mcap_utils::PrepareRequiredFileMetadata(OSI_TRACE_FILE_SPEC_VERSION); }

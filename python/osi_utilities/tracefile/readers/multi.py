@@ -14,6 +14,7 @@ from typing import IO
 
 from mcap.exceptions import McapError
 from mcap.reader import make_reader
+from mcap.records import Channel
 from mcap.well_known import MessageEncoding
 from mcap_protobuf.decoder import DecoderFactory
 
@@ -219,6 +220,19 @@ class MultiTraceReader(TraceReader):
                     continue
                 return result
 
+            if schema.encoding != MessageEncoding.Protobuf:
+                result = self._handle_incompatible(
+                    channel_name=channel.topic,
+                    message_type=MessageType.UNKNOWN,
+                    error_message=(
+                        f"Non-protobuf schema encoding '{schema.encoding}' for schema '{schema.name}' "
+                        f"on channel '{channel.topic}'."
+                    ),
+                )
+                if result is None:
+                    continue
+                return result
+
             msg_type = schema_name_to_message_type(schema.name)
             if msg_type == MessageType.UNKNOWN:
                 result = self._handle_incompatible(
@@ -406,6 +420,25 @@ class MultiTraceReader(TraceReader):
             return []
         return [{"name": m.name, "data": dict(m.metadata)} for m in self._reader.iter_metadata()]
 
+    def _channel_to_specification(self, channel: Channel) -> ChannelSpecification | None:
+        """Build a ChannelSpecification if *channel* is an OSI protobuf channel."""
+        if self._summary is None or self._path is None:
+            return None
+        if channel.message_encoding != MessageEncoding.Protobuf:
+            return None
+        schema = self._summary.schemas.get(channel.schema_id)
+        if schema is None or schema.encoding != MessageEncoding.Protobuf:
+            return None
+        message_type = schema_name_to_message_type(schema.name)
+        if message_type is MessageType.UNKNOWN:
+            return None
+        return ChannelSpecification(
+            path=self._path,
+            message_type=message_type,
+            topic=channel.topic,
+            metadata=dict(channel.metadata),
+        )
+
     def get_channel_specification(self, topic: str) -> ChannelSpecification | None:
         """Return ChannelSpecification for a specific OSI-compatible topic.
 
@@ -419,18 +452,7 @@ class MultiTraceReader(TraceReader):
         for channel in self._summary.channels.values():
             if channel.topic != topic:
                 continue
-            schema = self._summary.schemas.get(channel.schema_id)
-            if schema is None:
-                return None
-            message_type = schema_name_to_message_type(schema.name)
-            if message_type is MessageType.UNKNOWN:
-                return None
-            return ChannelSpecification(
-                path=self._path,
-                message_type=message_type,
-                topic=channel.topic,
-                metadata=dict(channel.metadata),
-            )
+            return self._channel_to_specification(channel)
         return None
 
     def list_channel_specifications(self) -> list[ChannelSpecification]:
@@ -441,20 +463,9 @@ class MultiTraceReader(TraceReader):
             return []
         channel_specs: list[ChannelSpecification] = []
         for channel in self._summary.channels.values():
-            schema = self._summary.schemas.get(channel.schema_id)
-            if schema is None:
-                continue
-            message_type = schema_name_to_message_type(schema.name)
-            if message_type is MessageType.UNKNOWN:
-                continue
-            channel_specs.append(
-                ChannelSpecification(
-                    path=self._path,
-                    message_type=message_type,
-                    topic=channel.topic,
-                    metadata=dict(channel.metadata),
-                )
-            )
+            spec = self._channel_to_specification(channel)
+            if spec is not None:
+                channel_specs.append(spec)
         return channel_specs
 
     def get_message_type_for_topic(self, topic: str) -> MessageType | None:

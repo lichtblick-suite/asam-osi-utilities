@@ -5,6 +5,9 @@
 
 #include "osi-utilities/tracefile/writer/MCAPTraceFileWriter.h"
 
+#include <stdexcept>
+#include <utility>
+
 #include "MCAPWriterUtils.h"
 #include "osi_groundtruth.pb.h"
 #include "osi_hostvehicledata.pb.h"
@@ -36,7 +39,7 @@ auto MCAPTraceFileWriter::Open(const std::filesystem::path& file_path) -> bool {
         std::cerr << "ERROR: Opening file " << file_path << std::endl;
         return false;
     }
-    mcap_writer_.open(trace_file_, mcap_options_);
+    mcap_writer_->open(trace_file_, mcap_options_);
     return true;
 }
 
@@ -99,7 +102,7 @@ auto MCAPTraceFileWriter::AddFileMetadata(const mcap::Metadata& metadata) -> boo
     }
 
     // All other metadata records are written immediately.
-    if (const auto status = mcap_writer_.write(metadata); status.code != mcap::StatusCode::Success) {
+    if (const auto status = mcap_writer_->write(metadata); status.code != mcap::StatusCode::Success) {
         std::cerr << "ERROR: Failed to write metadata with name " << metadata.name << "\n" << status.message;
         return false;
     }
@@ -115,9 +118,13 @@ auto MCAPTraceFileWriter::AddFileMetadata(const std::string& name, const std::un
 
 void MCAPTraceFileWriter::Close() {
     FinalizeFileMetadata();
-    mcap_writer_.close();
+    mcap_writer_->close();
     trace_file_.close();
-    channel_.Reset();
+    // Upstream McapWriter::close() retains schemas_, channels_, and schemaCount/channelCount
+    // across reopen; replace the instance so a reopened writer starts from a clean slate.
+    auto fresh_writer = std::make_unique<mcap::McapWriter>();
+    channel_.Reset(*fresh_writer);
+    mcap_writer_ = std::move(fresh_writer);
 }
 
 void MCAPTraceFileWriter::EnsurePendingMetadata() {
@@ -142,7 +149,7 @@ void MCAPTraceFileWriter::FinalizeFileMetadata() {
         }
     }
 
-    if (const auto status = mcap_writer_.write(metadata); status.code != mcap::StatusCode::Success) {
+    if (const auto status = mcap_writer_->write(metadata); status.code != mcap::StatusCode::Success) {
         std::cerr << "ERROR: Failed to write net.asam.osi.trace metadata\n" << status.message;
     }
     pending_osi_metadata_.reset();
@@ -154,6 +161,23 @@ auto MCAPTraceFileWriter::PrepareRequiredFileMetadata() -> mcap::Metadata { retu
 auto MCAPTraceFileWriter::AddChannel(const std::string& topic, const google::protobuf::Descriptor* descriptor,
                                      std::unordered_map<std::string, std::string> channel_metadata) -> uint16_t {
     return channel_.AddChannel(topic, descriptor, std::move(channel_metadata));
+}
+
+auto MCAPTraceFileWriter::AddCustomChannel(const std::string& topic, const std::string& message_encoding, const std::string& schema_name, const std::string& schema_encoding,
+                                           const std::string& schema_data, const std::unordered_map<std::string, std::string>& channel_metadata) -> uint16_t {
+    if (!(trace_file_ && trace_file_.is_open())) {
+        throw std::runtime_error("Writer is not open");
+    }
+    return channel_.AddCustomChannel(topic, message_encoding, schema_name, schema_encoding, schema_data, channel_metadata);
+}
+
+auto MCAPTraceFileWriter::WriteCustomMessage(const std::string& topic, const std::byte* data, size_t data_size, mcap::Timestamp log_time,
+                                             std::optional<mcap::Timestamp> publish_time, uint32_t sequence) -> bool {
+    if (!(trace_file_ && trace_file_.is_open())) {
+        std::cerr << "ERROR: cannot write custom message, file is not open\n";
+        return false;
+    }
+    return channel_.WriteCustomMessage(topic, data, data_size, log_time, publish_time, sequence);
 }
 
 auto MCAPTraceFileWriter::GetCurrentTimeAsString() -> std::string { return MCAPTraceFileChannel::GetCurrentTimeAsString(); }

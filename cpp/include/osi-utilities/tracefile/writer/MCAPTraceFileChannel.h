@@ -9,11 +9,13 @@
 #include <google/protobuf/message.h>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <mcap/mcap.hpp>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 
 namespace osi3 {
@@ -128,6 +130,49 @@ class MCAPTraceFileChannel {
     uint16_t AddChannel(const std::string& topic, const google::protobuf::Descriptor* descriptor, std::unordered_map<std::string, std::string> channel_metadata = {});
 
     /**
+     * @brief Adds a custom (non-OSI) channel to the MCAP file
+     *
+     * Registers a channel with an arbitrary message encoding, optional schema, and
+     * caller-provided metadata (for example ROS messages, JSON telemetry, or OSI
+     * additional data channels). No OSI-channel metadata is auto-injected.
+     *
+     * When @p schema_name, @p schema_encoding, and @p schema_data are all empty, the
+     * channel is registered without a schema (MCAP ``schema_id == 0``). Schemas with
+     * identical ``(schema_name, schema_encoding, schema_data)`` are deduplicated.
+     *
+     * @note Duplicate-topic detection only covers channels registered through this
+     *       MCAPTraceFileChannel instance, not channels added directly to the external
+     *       McapWriter.
+     *
+     * @param topic Unique name of the channel/topic (must not be empty)
+     * @param message_encoding Message encoding (e.g. "json", "ros1", "protobuf", must not be empty)
+     * @param schema_name Optional name for the schema (e.g. "sensor_msgs/PointCloud2")
+     * @param schema_encoding Optional schema encoding (e.g. "ros1msg", "jsonschema")
+     * @param schema_data Optional serialized schema definition
+     * @param channel_metadata Optional metadata passed verbatim to the MCAP channel
+     * @return Channel ID for the newly created channel
+     * @throws std::invalid_argument if topic or message_encoding is empty, if schema_name is empty while schema_encoding or schema_data is provided, or if schema_encoding is empty
+     * while schema_data is non-empty
+     * @throws std::runtime_error if topic already exists
+     */
+    uint16_t AddCustomChannel(const std::string& topic, const std::string& message_encoding, const std::string& schema_name = "", const std::string& schema_encoding = "",
+                              const std::string& schema_data = "", const std::unordered_map<std::string, std::string>& channel_metadata = {});
+
+    /**
+     * @brief Writes raw bytes to a registered custom (non-OSI) channel
+     *
+     * @param topic The custom channel topic (must have been registered via AddCustomChannel())
+     * @param data Pointer to the serialized message bytes (may be nullptr only if data_size == 0)
+     * @param data_size Size of the data in bytes
+     * @param log_time Message log timestamp in nanoseconds
+     * @param publish_time Optional publish timestamp in nanoseconds (defaults to log_time when std::nullopt)
+     * @param sequence Optional message sequence number (defaults to 0)
+     * @return true if successful, false otherwise
+     */
+    bool WriteCustomMessage(const std::string& topic, const std::byte* data, size_t data_size, mcap::Timestamp log_time, std::optional<mcap::Timestamp> publish_time = std::nullopt,
+                            uint32_t sequence = 0);
+
+    /**
      * @brief Prepares the required (by OSI spec) metadata for the MCAP trace file
      *
      * Write the result to your McapWriter. ``min/max_osi_version`` default to the linked OSI
@@ -150,9 +195,20 @@ class MCAPTraceFileChannel {
     /**
      * @brief Forgets all registered schemas and channels
      *
-     * Call when the attached McapWriter is closed and reopened for a new file.
+     * @warning Upstream ``mcap::McapWriter::close()`` retains previously registered
+     *          schemas and channels across ``open()`` calls and writes them into every
+     *          subsequent file's summary. To start a clean new file with distinct
+     *          channels or schemas, construct a new ``mcap::McapWriter`` and pass it to
+     *          Reset(mcap::McapWriter&) (or construct a new MCAPTraceFileChannel).
      */
     void Reset();
+
+    /**
+     * @brief Forgets all registered schemas and channels and rebinds to a fresh external writer
+     *
+     * @param writer Reference to a fresh McapWriter (caller-owned, must outlive this object)
+     */
+    void Reset(mcap::McapWriter& writer);
 
     /**
      * @brief Helper function that returns the current time as a formatted string
@@ -165,8 +221,9 @@ class MCAPTraceFileChannel {
     struct ChannelInfo {
         uint16_t id = 0;                                    /**< MCAP channel ID */
         std::string schema_name;                            /**< Schema name (for duplicate detection) */
-        std::optional<std::array<uint32_t, 3>> osi_version; /**< Parsed channel osi_version label */
+        std::optional<std::array<uint32_t, 3>> osi_version; /**< Parsed channel osi_version label (OSI channels only) */
         bool osi_version_mismatch_reported = false;         /**< Whether a label/message mismatch was already logged */
+        bool is_osi = true;                                 /**< True for OSI channels, false for custom non-OSI channels */
     };
 
     /** @brief Logs (once per channel) if the message's InterfaceVersion differs from the channel label */
@@ -175,10 +232,11 @@ class MCAPTraceFileChannel {
     /** @brief Serializes and writes a message with the given log time to an already registered channel */
     bool WriteToChannel(ChannelInfo& channel, const google::protobuf::Message& message, const std::string& topic, uint64_t log_time);
 
-    mcap::McapWriter& mcap_writer_;                         /**< Non-owning reference to external writer */
-    std::unordered_map<std::string, mcap::Schema> schemas_; /**< Registered schemas (keyed by descriptor full name) */
-    std::map<std::string, ChannelInfo> channels_;           /**< Registered channels, keyed by topic */
-    std::string serialize_buffer_;                          /**< Reusable serialization buffer */
+    mcap::McapWriter* mcap_writer_;                                                              /**< Non-owning pointer to external writer (always non-null) */
+    std::unordered_map<std::string, mcap::Schema> schemas_;                                      /**< Registered OSI schemas (keyed by descriptor full name) */
+    std::map<std::tuple<std::string, std::string, std::string>, mcap::SchemaId> custom_schemas_; /**< Registered custom schemas (keyed by name, encoding, data) */
+    std::map<std::string, ChannelInfo> channels_;                                                /**< Registered channels, keyed by topic */
+    std::string serialize_buffer_;                                                               /**< Reusable serialization buffer */
 };
 
 }  // namespace osi3

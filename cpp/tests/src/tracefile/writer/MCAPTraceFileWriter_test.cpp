@@ -558,3 +558,181 @@ TEST_F(MCAPTraceFileWriterTest, FailedWriteDoesNotReserveOsiTraceMetadata) {
 TEST(MultiTraceFileWriterAliasTest, AliasResolvesToCorrectType) {
     static_assert(std::is_same_v<osi3::MultiTraceFileWriter, osi3::MCAPTraceFileWriter>, "MultiTraceFileWriter must alias MCAPTraceFileWriter");
 }
+
+TEST_F(MCAPTraceFileWriterTest, AddAndWriteCustomChannelBeforeOpenFails) {
+    EXPECT_THROW(writer_.AddCustomChannel("custom/lidar", "ros1", "sensor_msgs/PointCloud2", "ros1msg", ""), std::runtime_error);
+    const std::string payload = "data";
+    EXPECT_FALSE(writer_.WriteCustomMessage("custom/lidar", reinterpret_cast<const std::byte*>(payload.data()), payload.size(), 1));
+}
+
+TEST_F(MCAPTraceFileWriterTest, CustomChannelOnlyRoundtripOmitsOsiTraceMetadata) {
+    ASSERT_TRUE(writer_.Open(test_file_));
+
+    const auto json_id = writer_.AddCustomChannel("vehicle/status", "json", "vehicle.Status", "jsonschema", R"({"type":"object"})", {{"source", "can"}});
+    const auto raw_id = writer_.AddCustomChannel("vehicle/raw", "application/octet-stream");
+    EXPECT_GT(json_id, 0);
+    EXPECT_GT(raw_id, 0);
+
+    const std::string json_payload = R"({"speed":55})";
+    const std::string raw_payload = "opaque_bytes";
+    ASSERT_TRUE(writer_.WriteCustomMessage("vehicle/status", reinterpret_cast<const std::byte*>(json_payload.data()), json_payload.size(), 1'000'000'000, mcap::Timestamp{0}, 7));
+    ASSERT_TRUE(writer_.WriteCustomMessage("vehicle/raw", reinterpret_cast<const std::byte*>(raw_payload.data()), raw_payload.size(), 2'000'000'000));
+    writer_.Close();
+
+    // Custom-only file without explicit AddFileMetadata must not fabricate net.asam.osi.trace
+    EXPECT_TRUE(ReadOsiTraceMetadata(test_file_).empty());
+
+    std::ifstream file(test_file_, std::ios::binary);
+    mcap::McapReader mcap_reader;
+    ASSERT_TRUE(mcap_reader.open(file).ok());
+    ASSERT_TRUE(mcap_reader.readSummary(mcap::ReadSummaryMethod::AllowFallbackScan).ok());
+    ASSERT_TRUE(mcap_reader.statistics().has_value());
+    EXPECT_EQ(mcap_reader.statistics()->messageCount, 2U);
+    EXPECT_EQ(mcap_reader.channels().size(), 2U);
+    EXPECT_EQ(mcap_reader.schemas().size(), 1U);
+
+    int count = 0;
+    for (const auto& msg_view : mcap_reader.readMessages()) {
+        ++count;
+        const std::string body(reinterpret_cast<const char*>(msg_view.message.data), msg_view.message.dataSize);
+        if (msg_view.channel->topic == "vehicle/status") {
+            EXPECT_EQ(body, json_payload);
+            EXPECT_EQ(msg_view.message.logTime, 1'000'000'000U);
+            EXPECT_EQ(msg_view.message.publishTime, 0U);
+            EXPECT_EQ(msg_view.message.sequence, 7U);
+            EXPECT_EQ(msg_view.channel->metadata.at("source"), "can");
+        } else {
+            EXPECT_EQ(msg_view.channel->topic, "vehicle/raw");
+            EXPECT_EQ(msg_view.schema, nullptr);
+            EXPECT_EQ(body, raw_payload);
+            EXPECT_EQ(msg_view.message.logTime, 2'000'000'000U);
+            EXPECT_EQ(msg_view.message.publishTime, 2'000'000'000U);
+            EXPECT_EQ(msg_view.message.sequence, 0U);
+        }
+    }
+    EXPECT_EQ(count, 2);
+    mcap_reader.close();
+}
+
+TEST_F(MCAPTraceFileWriterTest, MixedOSIAndCustomChannelsReadBackAndOsiVersionRange) {
+    ASSERT_TRUE(writer_.Open(test_file_));
+
+    writer_.AddChannel("osi/gt", osi3::GroundTruth::descriptor(), {{"net.asam.osi.trace.channel.osi_version", "3.6.1"}});
+    writer_.AddCustomChannel("custom/json", "json", "vehicle.Status", "jsonschema", R"({"type":"object"})");
+    writer_.AddCustomChannel("custom/schemaless", "application/octet-stream");
+
+    osi3::GroundTruth gt;
+    gt.mutable_timestamp()->set_seconds(1);
+    ASSERT_TRUE(writer_.WriteMessage(gt, "osi/gt"));
+
+    const std::string payload = R"({"speed":42})";
+    ASSERT_TRUE(writer_.WriteCustomMessage("custom/json", reinterpret_cast<const std::byte*>(payload.data()), payload.size(), 1'100'000'000));
+    ASSERT_TRUE(writer_.WriteCustomMessage("custom/schemaless", reinterpret_cast<const std::byte*>(payload.data()), payload.size(), 1'200'000'000));
+    writer_.Close();
+
+    const auto trace_meta = ReadOsiTraceMetadata(test_file_);
+    ASSERT_FALSE(trace_meta.empty());
+    EXPECT_EQ(trace_meta.at("min_osi_version"), "3.6.1");
+    EXPECT_EQ(trace_meta.at("max_osi_version"), "3.6.1");
+
+    // Skipping incompatible messages returns only the OSI message
+    osi3::MCAPTraceFileReader skip_reader;
+    skip_reader.SetSkipIncompatibleMessages(true);
+    skip_reader.SetLogIncompatibleMessages(false);
+    ASSERT_TRUE(skip_reader.Open(test_file_));
+    const auto osi_msg = skip_reader.ReadMessage();
+    ASSERT_TRUE(osi_msg.has_value());
+    EXPECT_EQ(osi_msg->status, osi3::ReadStatus::kOk);
+    EXPECT_EQ(osi_msg->channel_name, "osi/gt");
+    EXPECT_FALSE(skip_reader.ReadMessage().has_value());
+    skip_reader.Close();
+
+    // Not skipping incompatible messages surfaces both custom channels as kIncompatible without throwing
+    osi3::MCAPTraceFileReader all_reader;
+    all_reader.SetSkipIncompatibleMessages(false);
+    all_reader.SetLogIncompatibleMessages(false);
+    ASSERT_TRUE(all_reader.Open(test_file_));
+    int ok_count = 0;
+    int incompatible_count = 0;
+    while (const auto res = all_reader.ReadMessage()) {
+        if (res->status == osi3::ReadStatus::kOk) {
+            ++ok_count;
+        } else if (res->status == osi3::ReadStatus::kIncompatible) {
+            ++incompatible_count;
+        }
+    }
+    EXPECT_EQ(ok_count, 1);
+    EXPECT_EQ(incompatible_count, 2);
+    all_reader.Close();
+}
+
+TEST_F(MCAPTraceFileWriterTest, CustomChannelCrossMethodGuardsAndReopenReset) {
+    ASSERT_TRUE(writer_.Open(test_file_));
+    writer_.AddChannel("osi/gt", osi3::GroundTruth::descriptor());
+    writer_.AddCustomChannel("custom/data", "json");
+
+    osi3::GroundTruth gt;
+    gt.mutable_timestamp()->set_seconds(1);
+    EXPECT_FALSE(writer_.WriteMessage(gt, "custom/data"));
+
+    const std::string payload = "{}";
+    EXPECT_FALSE(writer_.WriteCustomMessage("osi/gt", reinterpret_cast<const std::byte*>(payload.data()), payload.size(), 1));
+    EXPECT_FALSE(writer_.WriteCustomMessage("nonexistent", reinterpret_cast<const std::byte*>(payload.data()), payload.size(), 1));
+    writer_.Close();
+
+    // Reopening the writer replaces the underlying McapWriter so prior OSI and custom
+    // schemas/channels do not leak into the second file.
+    const auto second_file = test_file_.parent_path() / ("second_custom_" + test_file_.filename().string());
+    ASSERT_TRUE(writer_.Open(second_file));
+    EXPECT_GT(writer_.AddCustomChannel("osi/gt", "json", "", "", "", {{"env", "file2"}}), 0);
+    EXPECT_TRUE(writer_.WriteCustomMessage("osi/gt", reinterpret_cast<const std::byte*>(payload.data()), payload.size(), 1));
+    writer_.Close();
+
+    std::ifstream in(second_file, std::ios::binary);
+    mcap::McapReader mcap_reader;
+    ASSERT_TRUE(mcap_reader.open(in).ok());
+    ASSERT_TRUE(mcap_reader.readSummary(mcap::ReadSummaryMethod::AllowFallbackScan).ok());
+    EXPECT_TRUE(mcap_reader.schemas().empty());
+    ASSERT_EQ(mcap_reader.channels().size(), 1U);
+    EXPECT_EQ(mcap_reader.channels().begin()->second->topic, "osi/gt");
+    EXPECT_EQ(mcap_reader.channels().begin()->second->messageEncoding, "json");
+    EXPECT_EQ(mcap_reader.channels().begin()->second->metadata.at("env"), "file2");
+    ASSERT_TRUE(mcap_reader.statistics().has_value());
+    EXPECT_EQ(mcap_reader.statistics()->schemaCount, 0U);
+    EXPECT_EQ(mcap_reader.statistics()->channelCount, 1U);
+    mcap_reader.close();
+    in.close();
+
+    osi3::MCAPTraceFileReader osi_reader;
+    ASSERT_TRUE(osi_reader.Open(second_file));
+    EXPECT_EQ(osi_reader.GetAvailableTopics().size(), 1U);
+    EXPECT_FALSE(osi_reader.GetMessageTypeForTopic("osi/gt").has_value());
+    osi_reader.Close();
+    osi3::testing::SafeRemoveTestFile(second_file);
+}
+
+TEST_F(MCAPTraceFileWriterTest, CustomChannelWithOsiSchemaNameNotMisclassifiedByReader) {
+    ASSERT_TRUE(writer_.Open(test_file_));
+    writer_.AddCustomChannel("gt/json", "json", "osi3.GroundTruth", "jsonschema", R"({"type":"object"})");
+    writer_.AddCustomChannel("gt/pb_jsonschema", "protobuf", "osi3.GroundTruth", "jsonschema", R"({"type":"object"})");
+
+    const std::string payload = R"({"timestamp":{"seconds":1}})";
+    ASSERT_TRUE(writer_.WriteCustomMessage("gt/json", reinterpret_cast<const std::byte*>(payload.data()), payload.size(), 1));
+    ASSERT_TRUE(writer_.WriteCustomMessage("gt/pb_jsonschema", reinterpret_cast<const std::byte*>(payload.data()), payload.size(), 2));
+    writer_.Close();
+
+    osi3::MCAPTraceFileReader reader;
+    reader.SetSkipIncompatibleMessages(false);
+    reader.SetLogIncompatibleMessages(false);
+    ASSERT_TRUE(reader.Open(test_file_));
+    EXPECT_FALSE(reader.GetMessageTypeForTopic("gt/json").has_value());
+    EXPECT_FALSE(reader.GetMessageTypeForTopic("gt/pb_jsonschema").has_value());
+
+    int incompatible_count = 0;
+    while (const auto res = reader.ReadMessage()) {
+        EXPECT_EQ(res->status, osi3::ReadStatus::kIncompatible);
+        ++incompatible_count;
+    }
+    EXPECT_EQ(incompatible_count, 2);
+    reader.Close();
+}

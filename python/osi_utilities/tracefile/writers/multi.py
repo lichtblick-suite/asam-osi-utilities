@@ -34,7 +34,11 @@ from osi_utilities.tracefile._config import (
     OSI_TRACE_RECOMMENDED_METADATA_KEYS,
     OSI_TRACE_REQUIRED_METADATA_KEYS,
 )
-from osi_utilities.tracefile._mcap_utils import build_file_descriptor_set
+from osi_utilities.tracefile._mcap_utils import (
+    build_file_descriptor_set,
+    validate_custom_channel_args,
+    validate_custom_message_args,
+)
 from osi_utilities.tracefile._osi_version import (
     ChannelOsiVersions,
     format_osi_version,
@@ -111,12 +115,16 @@ class MultiTraceWriter(TraceWriter):
         self._mcap_writer: McapRawWriter | None = None
         self._path: Path | None = None
         self._active_channels: dict[str, int] = {}  # topic -> channel_id
+        self._osi_channels: set[str] = set()
+        self._custom_channels: set[str] = set()
         self._channel_metadata: dict[str, dict[str, str]] = {}
         self._schema_cache: dict[str, int] = {}  # schema_name -> schema_id
+        self._custom_schema_cache: dict[tuple[str, str, bytes], int] = {}
         self._written_count = 0
         # The net.asam.osi.trace record is buffered at open() and written at close(),
         # once the OSI versions of all channels are known.
         self._pending_file_metadata: dict[str, str] | None = None
+        self._explicit_file_metadata = False
         self._channel_osi_versions = ChannelOsiVersions()
 
     def open(  # type: ignore[override]
@@ -185,12 +193,16 @@ class MultiTraceWriter(TraceWriter):
             # Defer writing the net.asam.osi.trace record until close(): min/max_osi_version
             # are filled from the OSI versions of all channels.
             self._pending_file_metadata = dict(file_metadata)
+            self._explicit_file_metadata = metadata is not None
             # "version" is the OSI trace-file format version and must be major.minor.patch;
             # normalize any caller-supplied pre-release/build suffix (e.g. "3.8.0-rc1" -> "3.8.0").
             if self._pending_file_metadata.get("version"):
                 self._pending_file_metadata["version"] = normalize_osi_version_string(
                     self._pending_file_metadata["version"]
                 )
+            self._osi_channels.clear()
+            self._custom_channels.clear()
+            self._custom_schema_cache.clear()
             self._channel_osi_versions.clear()
 
             self._written_count = 0
@@ -255,6 +267,7 @@ class MultiTraceWriter(TraceWriter):
             metadata=channel_meta,
         )
         self._active_channels[topic] = channel_id
+        self._osi_channels.add(topic)
         self._channel_metadata[topic] = channel_meta
         self._channel_osi_versions.register(topic, channel_meta)
         return channel_id
@@ -262,14 +275,14 @@ class MultiTraceWriter(TraceWriter):
     def write_message(self, message: Message, topic: str = "") -> bool:
         """Write a protobuf message to the specified topic channel.
 
-        If no channels are registered, auto-creates one using the message type, labelled
+        If no OSI channels are registered, auto-creates one using the message type, labelled
         with the message's embedded OSI ``InterfaceVersion`` (or the linked OSI library
         version if it carries none). A warning is logged (once per channel) if a message's
         ``InterfaceVersion`` differs from its channel's OSI version label.
 
         Args:
             message: The protobuf message to write.
-            topic: The channel topic. If empty and only one channel exists, uses that channel.
+            topic: The channel topic. If empty and only one OSI channel exists, uses that channel.
 
         Returns:
             True on success, False on failure.
@@ -278,9 +291,12 @@ class MultiTraceWriter(TraceWriter):
             logger.error("Writer is not open")
             return False
 
-        # Auto-create channel if none exist
-        if not self._active_channels:
+        # Auto-create OSI channel if no OSI channels exist yet
+        if not self._osi_channels:
             auto_topic = topic or message.DESCRIPTOR.name
+            if auto_topic in self._custom_channels:
+                logger.error("Topic '%s' is registered as a custom channel; use write_custom_message()", auto_topic)
+                return False
             message_version = get_message_osi_version(message)
             auto_metadata = None
             if message_version is not None:
@@ -288,12 +304,16 @@ class MultiTraceWriter(TraceWriter):
             self.add_channel(auto_topic, type(message), auto_metadata)
             topic = auto_topic
 
-        # Default to single channel if topic not specified
-        if not topic and len(self._active_channels) == 1:
-            topic = next(iter(self._active_channels))
+        # Default to single OSI channel if topic not specified
+        if not topic and len(self._osi_channels) == 1:
+            topic = next(iter(self._osi_channels))
 
-        if topic not in self._active_channels:
-            logger.error("Topic '%s' not found. Available: %s", topic, list(self._active_channels.keys()))
+        if topic in self._custom_channels:
+            logger.error("Topic '%s' is registered as a custom channel; use write_custom_message()", topic)
+            return False
+
+        if topic not in self._osi_channels:
+            logger.error("Topic '%s' not found. Available OSI channels: %s", topic, sorted(self._osi_channels))
             return False
 
         try:
@@ -316,10 +336,19 @@ class MultiTraceWriter(TraceWriter):
         """Write the buffered net.asam.osi.trace record, filling min/max_osi_version.
 
         ``min_osi_version`` / ``max_osi_version`` span the OSI version labels of all
-        channels, so every channel lies within the file range. Without channels,
-        caller-provided values are kept, falling back to the linked OSI library version.
+        OSI channels, so every OSI channel lies within the file range. If only custom
+        channels were registered and no explicit file metadata was passed to
+        :meth:`open`, the ``net.asam.osi.trace`` record is omitted because the OSI
+        specification requires at least one OSI channel.
         """
         if self._mcap_writer is None or self._pending_file_metadata is None:
+            return
+        if not self._explicit_file_metadata and not self._osi_channels and self._custom_channels:
+            logger.warning(
+                "Closing MCAP file with custom channels only (no OSI channels); omitting '%s' metadata",
+                OSI_TRACE_METADATA_NAME,
+            )
+            self._pending_file_metadata = None
             return
         metadata = self._pending_file_metadata
         self._channel_osi_versions.fill_range(metadata)
@@ -367,11 +396,137 @@ class MultiTraceWriter(TraceWriter):
                     logger.debug("Error closing MCAP file handle", exc_info=True)
                 self._file = None
             self._active_channels.clear()
+            self._osi_channels.clear()
+            self._custom_channels.clear()
             self._channel_metadata.clear()
             self._schema_cache.clear()
+            self._custom_schema_cache.clear()
             self._pending_file_metadata = None
+            self._explicit_file_metadata = False
             self._channel_osi_versions.clear()
 
     @property
     def written_count(self) -> int:
         return self._written_count
+
+    def add_custom_channel(
+        self,
+        topic: str,
+        message_encoding: str,
+        schema_name: str = "",
+        schema_encoding: str = "",
+        schema_data: bytes = b"",
+        metadata: dict[str, str] | None = None,
+    ) -> int:
+        """Register a custom (non-OSI) channel alongside OSI channels.
+
+        Use this to add channels that carry non-OSI data (e.g. ROS messages, JSON
+        telemetry, or OSI additional data channels) in the same MCAP file.
+
+        When *schema_name*, *schema_encoding*, and *schema_data* are all empty, the
+        channel is registered without a schema (MCAP ``schema_id == 0``). Schemas with
+        identical ``(schema_name, schema_encoding, schema_data)`` are deduplicated.
+        No OSI-channel metadata is auto-injected; *metadata* is passed verbatim.
+
+        Args:
+            topic: Unique channel topic name (must not be empty).
+            message_encoding: Message encoding (e.g. ``"json"``, ``"ros1"``, ``"protobuf"``).
+            schema_name: Optional schema name (e.g. ``"sensor_msgs/PointCloud2"``).
+            schema_encoding: Optional schema encoding (e.g. ``"ros1msg"``, ``"jsonschema"``).
+            schema_data: Optional serialized schema definition bytes.
+            metadata: Optional channel metadata dict passed verbatim.
+
+        Returns:
+            The channel ID.
+
+        Raises:
+            ValueError: If *topic* or *message_encoding* is empty, if *schema_name*
+                is empty while *schema_encoding* or *schema_data* is provided, or if
+                *schema_encoding* is empty while *schema_data* is non-empty.
+            TypeError: If *schema_data* is not bytes-like or *metadata* keys/values
+                are not strings.
+            RuntimeError: If writer is not open or *topic* already exists.
+        """
+        if self._mcap_writer is None:
+            raise RuntimeError("Writer is not open")
+        normalized_schema_data, channel_meta = validate_custom_channel_args(
+            topic, message_encoding, schema_name, schema_encoding, schema_data, metadata
+        )
+        if topic in self._active_channels:
+            raise RuntimeError(f"Channel with topic '{topic}' already exists")
+
+        schema_id = 0
+        if schema_name:
+            schema_key = (schema_name, schema_encoding, normalized_schema_data)
+            if schema_key not in self._custom_schema_cache:
+                self._custom_schema_cache[schema_key] = self._mcap_writer.register_schema(
+                    name=schema_name,
+                    encoding=schema_encoding,
+                    data=normalized_schema_data,
+                )
+            schema_id = self._custom_schema_cache[schema_key]
+
+        channel_id = self._mcap_writer.register_channel(
+            topic=topic,
+            message_encoding=message_encoding,
+            schema_id=schema_id,
+            metadata=channel_meta,
+        )
+        self._active_channels[topic] = channel_id
+        self._custom_channels.add(topic)
+        self._channel_metadata[topic] = channel_meta
+        return channel_id
+
+    def write_custom_message(
+        self,
+        topic: str,
+        data: bytes,
+        log_time: int,
+        publish_time: int | None = None,
+        sequence: int = 0,
+    ) -> bool:
+        """Write raw bytes to a registered custom (non-OSI) channel.
+
+        Args:
+            topic: The custom channel topic (must have been registered via
+                :meth:`add_custom_channel`).
+            data: Serialized message bytes.
+            log_time: Message log timestamp in nanoseconds (uint64).
+            publish_time: Optional publish timestamp in nanoseconds (uint64).
+                Defaults to *log_time* when *None*.
+            sequence: Optional message sequence number (uint32, defaults to 0).
+
+        Returns:
+            True on success, False on failure.
+        """
+        if self._mcap_writer is None:
+            logger.error("Writer is not open")
+            return False
+
+        if not topic or topic not in self._active_channels:
+            logger.error("Topic '%s' not found. Available: %s", topic, list(self._active_channels.keys()))
+            return False
+
+        if topic not in self._custom_channels:
+            logger.error("Topic '%s' is registered as an OSI channel; use write_message()", topic)
+            return False
+
+        try:
+            payload, effective_publish_time = validate_custom_message_args(data, log_time, publish_time, sequence)
+        except (TypeError, ValueError) as e:
+            logger.error("Invalid custom message arguments for topic '%s': %s", topic, e)
+            return False
+
+        try:
+            self._mcap_writer.add_message(
+                channel_id=self._active_channels[topic],
+                log_time=log_time,
+                data=payload,
+                publish_time=effective_publish_time,
+                sequence=sequence,
+            )
+            self._written_count += 1
+            return True
+        except (OSError, McapError) as e:
+            logger.error("Failed to write custom message to topic '%s': %s", topic, e)
+            return False

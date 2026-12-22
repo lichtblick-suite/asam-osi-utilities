@@ -253,6 +253,250 @@ class TestMultiTraceFile:
             assert "ch1" in topics
             assert "ch2" in topics
 
+    def test_custom_channel_roundtrip_and_no_spurious_osi_metadata(self, tmp_dir: Path):
+        """Test schematized + schema-less custom channels via MultiTraceWriter."""
+        from mcap.reader import make_reader
+
+        path = tmp_dir / "custom.mcap"
+        schema_bytes = b'{"type": "object"}'
+        with MultiTraceWriter() as writer:
+            assert writer.open(path)
+            channel_id = writer.add_custom_channel(
+                "vehicle/status",
+                "json",
+                schema_name="vehicle.Status",
+                schema_encoding="jsonschema",
+                schema_data=schema_bytes,
+                metadata={"source": "can"},
+            )
+            assert isinstance(channel_id, int)
+            writer.add_custom_channel("vehicle/opaque", "application/octet-stream")
+            assert writer.write_custom_message(
+                "vehicle/status",
+                b'{"speed": 50}',
+                log_time=1_000_000_000,
+                publish_time=0,
+                sequence=7,
+            )
+            assert writer.write_custom_message("vehicle/opaque", b"raw", log_time=2_000_000_000)
+            assert writer.written_count == 2
+
+        with open(path, "rb") as f:
+            reader = make_reader(f)
+            summary = reader.get_summary()
+            messages = list(reader.iter_messages())
+
+        assert summary is not None
+        assert summary.statistics is not None
+        assert summary.statistics.message_count == 2
+        assert len(summary.schemas) == 1
+        assert len(messages) == 2
+
+        schema0, ch0, msg0 = messages[0]
+        assert schema0 is not None and schema0.name == "vehicle.Status"
+        assert ch0.topic == "vehicle/status"
+        assert ch0.metadata == {"source": "can"}
+        assert msg0.data == b'{"speed": 50}'
+        assert msg0.log_time == 1_000_000_000
+        assert msg0.publish_time == 0
+        assert msg0.sequence == 7
+
+        schema1, ch1, msg1 = messages[1]
+        assert schema1 is None
+        assert ch1.topic == "vehicle/opaque"
+        assert ch1.schema_id == 0
+        assert msg1.data == b"raw"
+        assert msg1.publish_time == 2_000_000_000
+        assert msg1.sequence == 0
+
+        # Custom-only file without explicit metadata must not emit net.asam.osi.trace
+        with MultiTraceReader() as osi_reader:
+            assert osi_reader.open(path)
+            assert not any(m["name"] == "net.asam.osi.trace" for m in osi_reader.get_file_metadata())
+
+    def test_custom_channel_validation_and_duplicates(self, tmp_dir: Path):
+        writer = MultiTraceWriter()
+        with pytest.raises(RuntimeError, match="not open"):
+            writer.add_custom_channel("custom", "json")
+
+        path = tmp_dir / "custom_dup.mcap"
+        with MultiTraceWriter() as writer:
+            assert writer.open(path)
+            with pytest.raises(ValueError, match="Topic"):
+                writer.add_custom_channel("", "json")
+            with pytest.raises(ValueError, match="encoding"):
+                writer.add_custom_channel("custom", "")
+            with pytest.raises(ValueError, match="schema_name"):
+                writer.add_custom_channel("custom", "json", schema_data=b"{}")
+            with pytest.raises(ValueError, match="schema_encoding"):
+                writer.add_custom_channel("custom", "json", schema_name="MySchema", schema_data=b"{}")
+            with pytest.raises(TypeError, match="bytes-like"):
+                writer.add_custom_channel("custom", "json", "S", "jsonschema", None)  # type: ignore[arg-type]
+            with pytest.raises(TypeError, match="bytes-like"):
+                writer.add_custom_channel("custom", "json", "S", "jsonschema", "{}")  # type: ignore[arg-type]
+            with pytest.raises(TypeError, match="strings"):
+                writer.add_custom_channel("custom", "json", metadata={"k": 123})  # type: ignore[dict-item]
+
+            # bytearray and writable memoryview schema_data normalize cleanly and deduplicate
+            writer.add_custom_channel("ba1", "json", "S", "jsonschema", bytearray(b'{"a":1}'))  # type: ignore[arg-type]
+            writer.add_custom_channel("ba2", "json", "S", "jsonschema", memoryview(bytearray(b'{"a":1}')))  # type: ignore[arg-type]
+            assert len(writer._custom_schema_cache) == 1
+
+            writer.add_custom_channel("custom", "json")
+            with pytest.raises(RuntimeError, match="already exists"):
+                writer.add_custom_channel("custom", "json")
+            with pytest.raises(RuntimeError, match="already exists"):
+                writer.add_channel("custom", GroundTruth)
+
+    def test_custom_channel_first_does_not_hijack_auto_osi_write(self, tmp_dir: Path):
+        """Registering a custom channel first must not break auto OSI write or default open_channel."""
+        from osi_utilities.api.channel_reader import open_channel
+
+        path = tmp_dir / "custom_first.mcap"
+        with MultiTraceWriter() as writer:
+            assert writer.open(path)
+            writer.add_custom_channel("vehicle/status", "json")
+            assert writer.write_custom_message("vehicle/status", b'{"speed": 10}', log_time=1_000_000_000)
+            assert writer.write_message(_make_ground_truth(2))
+            assert writer.written_count == 2
+
+        with MultiTraceReader(skip_incompatible_messages=True, log_incompatible_messages=False) as reader:
+            assert reader.open(path)
+            results = list(reader)
+            assert len(results) == 1
+            assert results[0].channel_name == "GroundTruth"
+            assert results[0].message.timestamp.seconds == 2
+
+        # open_channel without explicit topic must select the OSI channel, not the leading custom channel
+        with open_channel(ChannelSpecification(path=path)) as ch:
+            assert ch.get_channel_specification().topic == "GroundTruth"
+            msgs = list(ch)
+            assert len(msgs) == 1
+            assert msgs[0].timestamp.seconds == 2
+
+    def test_custom_and_osi_cross_method_guards(self, tmp_dir: Path):
+        from mcap.reader import make_reader
+
+        path = tmp_dir / "custom_guards.mcap"
+        with MultiTraceWriter() as writer:
+            assert writer.open(path)
+            writer.add_channel("osi/gt", GroundTruth)
+            writer.add_custom_channel("custom/json", "json")
+
+            assert writer.write_custom_message("custom/json", b'{"ok":1}', log_time=1)
+            assert not writer.write_message(_make_ground_truth(1), "custom/json")
+            assert not writer.write_custom_message("osi/gt", b"{}", log_time=1)
+            assert not writer.write_custom_message("nope", b"{}", log_time=1)
+            assert not writer.write_custom_message("custom/json", b"{}", log_time=-1)
+            assert not writer.write_custom_message("custom/json", b"{}", log_time=1, publish_time=-1)
+            assert not writer.write_custom_message("custom/json", b"{}", log_time=1, sequence=-1)
+            assert not writer.write_custom_message("custom/json", b"{}", log_time=1, sequence=2**32)
+            assert not writer.write_custom_message("custom/json", b"{}", log_time=2**64)
+            assert not writer.write_custom_message("custom/json", b"{}", log_time=1, publish_time=2**64)
+            assert not writer.write_custom_message("custom/json", None, log_time=1)  # type: ignore[arg-type]
+            assert writer.write_custom_message("custom/json", b'{"ok":2}', log_time=2)
+            assert writer.written_count == 2
+
+        # Invalid writes must never corrupt the chunk or desync statistics
+        with open(path, "rb") as f:
+            reader = make_reader(f)
+            summary = reader.get_summary()
+            msgs = [(m.log_time, m.data) for _, _, m in reader.iter_messages()]
+
+        assert summary is not None
+        assert summary.statistics is not None
+        assert summary.statistics.message_count == 2
+        assert msgs == [(1, b'{"ok":1}'), (2, b'{"ok":2}')]
+
+    def test_custom_channel_with_osi_schema_name_not_misclassified(self, tmp_dir: Path):
+        """Custom channels with an osi3.* schema name and non-protobuf encoding/schema are not OSI."""
+        from osi_utilities.api.channel_reader import open_channel
+
+        path = tmp_dir / "custom_osi_name.mcap"
+        with MultiTraceWriter() as writer:
+            assert writer.open(path)
+            writer.add_custom_channel("gt/json", "json", "osi3.GroundTruth", "jsonschema", b'{"type":"object"}')
+            writer.add_custom_channel(
+                "gt/pb_jsonschema", "protobuf", "osi3.GroundTruth", "jsonschema", b'{"type":"object"}'
+            )
+            writer.add_custom_channel("gt/pb_empty_enc", "protobuf", "osi3.GroundTruth", "", b"")
+            assert writer.write_custom_message("gt/json", b'{"timestamp":{"seconds":1}}', log_time=1)
+            assert writer.write_custom_message("gt/pb_jsonschema", b"not_protobuf", log_time=2)
+            assert writer.write_custom_message("gt/pb_empty_enc", b"", log_time=3)
+
+        for mode in ("precompiled", "mcap-contained"):
+            with MultiTraceReader(
+                decoder_mode=mode,
+                skip_incompatible_messages=True,
+                log_incompatible_messages=False,
+            ) as reader:
+                assert reader.open(path)
+                assert reader.get_message_type_for_topic("gt/json") is None
+                assert reader.get_message_type_for_topic("gt/pb_jsonschema") is None
+                assert reader.get_message_type_for_topic("gt/pb_empty_enc") is None
+                assert reader.list_channel_specifications() == []
+                assert list(reader) == []
+
+            with MultiTraceReader(
+                decoder_mode=mode,
+                skip_incompatible_messages=False,
+                log_incompatible_messages=False,
+            ) as reader:
+                assert reader.open(path)
+                statuses = []
+                while (res := reader.read_message()) is not None:
+                    statuses.append(res.status)
+                assert statuses == [ReadStatus.INCOMPATIBLE, ReadStatus.INCOMPATIBLE, ReadStatus.INCOMPATIBLE]
+
+        with pytest.raises(ValueError, match="not an OSI-compatible channel"):
+            open_channel(ChannelSpecification(path=path, topic="gt/json"))
+        with pytest.raises(ValueError, match="No OSI-compatible channels"):
+            open_channel(ChannelSpecification(path=path))
+
+    def test_mixed_osi_and_custom_channels_readback_and_version_range(self, tmp_dir: Path):
+        """Mixed OSI + schematized/schema-less custom channels read back cleanly and preserve OSI version range."""
+        from mcap.reader import make_reader
+
+        path = tmp_dir / "mixed.mcap"
+        with MultiTraceWriter() as writer:
+            assert writer.open(path)
+            writer.add_channel("osi/gt", GroundTruth, {"net.asam.osi.trace.channel.osi_version": "3.6.1"})
+            writer.add_custom_channel("lidar/front", "ros1", "sensor_msgs/PointCloud2", "ros1msg", b"Header h")
+            writer.add_custom_channel("lidar/rear", "ros1", "sensor_msgs/PointCloud2", "ros1msg", b"Header h")
+            writer.add_custom_channel("custom/opaque", "application/octet-stream")
+
+            assert writer.write_message(_make_ground_truth(1), "osi/gt")
+            assert writer.write_custom_message("lidar/front", b"f", log_time=1_100_000_000)
+            assert writer.write_custom_message("lidar/rear", b"r", log_time=1_200_000_000)
+            assert writer.write_custom_message("custom/opaque", b"o", log_time=1_300_000_000)
+            assert writer.written_count == 4
+
+        with open(path, "rb") as f:
+            summary = make_reader(f).get_summary()
+
+        assert summary is not None
+        # 1 OSI schema + 1 deduplicated custom schema (opaque has schema_id=0)
+        assert len(summary.schemas) == 2
+        assert len(summary.channels) == 4
+
+        with MultiTraceReader(skip_incompatible_messages=True, log_incompatible_messages=False) as reader:
+            assert reader.open(path)
+            osi_meta = [m for m in reader.get_file_metadata() if m["name"] == "net.asam.osi.trace"]
+            assert len(osi_meta) == 1
+            assert osi_meta[0]["data"]["min_osi_version"] == "3.6.1"
+            assert osi_meta[0]["data"]["max_osi_version"] == "3.6.1"
+            results = list(reader)
+            assert len(results) == 1
+            assert results[0].channel_name == "osi/gt"
+
+        with MultiTraceReader(skip_incompatible_messages=False, log_incompatible_messages=False) as reader:
+            assert reader.open(path)
+            statuses: list[ReadStatus] = []
+            while (res := reader.read_message()) is not None:
+                statuses.append(res.status)
+            assert statuses.count(ReadStatus.OK) == 1
+            assert statuses.count(ReadStatus.INCOMPATIBLE) == 3
+
 
 # ===========================================================================
 # TXTH reader/writer
