@@ -30,8 +30,8 @@ classifiers = [
 ]
 dependencies = [
     "protobuf>=6.30.2",
-    "mcap>=1.1",
-    "mcap-protobuf-support>=0.5",
+    "mcap>=1.2.2",
+    "mcap-protobuf-support>=0.5.3",
 ]
 
 [project.scripts]
@@ -74,10 +74,15 @@ pattern = '"version-string":\s*"(?P<version>[^"]+)"'
 # ---------------------------------------------------------------------------
 [tool.hatch.build.targets.wheel]
 packages = ["osi_utilities", "osi3"]
+# osi3/ is gitignored because it is generated/vendored at package time; artifacts
+# overrides .gitignore so Hatchling includes the vendored protobuf bindings.
+artifacts = ["osi3/*.py", "osi3/*.pyi"]
 exclude = ["*.proto"]
 
 [tool.hatch.build.targets.sdist]
-include = ["osi_utilities/", "tests/", "README.md", "pyproject.toml"]
+include = ["osi_utilities/", "osi3/", "tests/", "README.md", "pyproject.toml"]
+artifacts = ["osi3/*.py", "osi3/*.pyi"]
+exclude = ["*.proto"]
 
 # ---------------------------------------------------------------------------
 # Tool configuration
